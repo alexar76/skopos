@@ -283,7 +283,20 @@ class Conductor:
                 # A code fix MOMUS verified on its branch, waiting for a person to merge it. Main still has
                 # the bug until then, so every scan re-sights it and a ticket arrives: that is expected, not
                 # a regression, and re-opening would push a new branch per tick (the praxis branch flood).
-                return job
+                # But "verified" is only as good as the gate that said so: ask the CURRENT gate about the same
+                # branch. 2026-11-16: a branch that only added `# vx-ok:` was verified by a gate that honoured
+                # the branch's own marks; once the gate stopped doing that, such a branch must reopen.
+                verdict = await self._retest_observed(fid, "recheck", candidate=True)
+                if verdict.get("fixed") or str(verdict.get("outcome") or "") == "inconclusive":
+                    return job
+                job.attempts = 0
+                job.flags = [f for f in job.flags if f != FLAG_BRANCH_VERIFIED]
+                job.flag(FLAG_REOPENED)
+                job.transition(JobState.RECEIVED,
+                               "re-opened: the gate no longer accepts the verified branch "
+                               f"({verdict.get('detail', '') or verdict.get('outcome')})")
+                async with self._lock_for(fid):
+                    return await self._run(job)
             shipped = FLAG_DEPLOYED in job.flags
             # A shipped remediation is not redone by a DUPLICATE ticket — but it must be redone by a
             # REGRESSION, and the two look identical from here unless something dates them. The

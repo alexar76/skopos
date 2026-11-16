@@ -33,11 +33,18 @@ jobs:
           pip install -r requirements.txt pytest pytest-cov pytest-asyncio
           pip install -e .
           # Remediation / A2A tests need FastAPI + oracle signing (+ momus peer in satellite CI).
-          pip install "fastapi>=0.115" "uvicorn[standard]>=0.34" "aimarket-momus>=0.1.0"
+          # Prefer vendor/momus (mirrored monorepo tree with _CODE_CORE). PyPI 0.2.1 lacks
+          # that carve-out; 0.2.2 is prepared but blocked on a live PYPI_API_TOKEN.
+          pip install "fastapi>=0.115" "uvicorn[standard]>=0.34"
           if [ -d vendor/oracle-core ]; then
             pip install -e vendor/oracle-core
           else
             pip install "aimarket-oracle-core>=0.2"
+          fi
+          if [ -d vendor/momus ]; then
+            pip install -e vendor/momus
+          else
+            pip install "aimarket-momus>=0.2.2"
           fi
           cp servers.example.yaml servers.yaml
           cp agent.example.yaml agent.yaml

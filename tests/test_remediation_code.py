@@ -115,3 +115,23 @@ async def test_a_code_finding_in_the_security_core_goes_to_a_human(wired):
     conductor, calls, _ = wired
     job = await conductor.handle_ticket({**TICKET, "finding_id": "mom-code-2", "component": "code:skopos"})
     assert job.state == JobState.ESCALATED.value and calls["fix"] == 0 and not calls["push"]
+
+
+@pytest.mark.asyncio
+async def test_a_verified_branch_the_current_gate_rejects_is_reopened(wired):
+    """The verdict on a waiting branch is re-asked of the current gate when a ticket arrives."""
+    conductor, calls, state = wired
+    await conductor.handle_ticket(dict(TICKET))                     # verified on branch -1
+    state["fixed"] = [False, True]                                  # the stricter gate rejects it, then a new fix passes
+    job = await conductor.handle_ticket(dict(TICKET))
+    assert job.state == JobState.DONE.value and FLAG_BRANCH_VERIFIED in job.flags
+    assert len(calls["push"]) == 2                                  # a second branch, not a re-used one
+    assert calls["retest"] == [True, True, True]                    # gate, recheck, gate
+
+
+@pytest.mark.asyncio
+async def test_a_verified_branch_the_gate_still_accepts_is_left_alone(wired):
+    conductor, calls, _ = wired
+    await conductor.handle_ticket(dict(TICKET))
+    await conductor.handle_ticket(dict(TICKET))
+    assert len(calls["push"]) == 1 and calls["retest"] == [True, True]
