@@ -31,6 +31,7 @@ from skopos.remediation.deploy_order import (
 )
 from skopos.remediation.git_push import GitPusher, provenance_record, valid_finding_id
 from skopos.remediation.health import (
+    FLAG_BRANCH_VERIFIED,
     FLAG_AGENT_NEVER_CLAIMED,
     FLAG_AGENT_REFUSED,
     FLAG_BREAKER_OPEN,
@@ -46,6 +47,11 @@ from skopos.remediation.health import (
 from skopos.remediation.jobs import Job, JobState, JobStore
 
 log = logging.getLogger(__name__)
+
+
+def is_code_component(component: str) -> bool:
+    """A ticket from MOMUS's `code` target blames a source area (`code:<dir>`), not a running service."""
+    return str(component or "").startswith("code:")
 
 
 def _utc_now() -> str:
@@ -273,6 +279,11 @@ class Conductor:
             # entirely. Keying on FLAG_DRY_RUN alone was not enough: the stale job that swallowed the
             # first live ticket had been closed by an OLDER build that never set that flag, so the
             # fix helped only future runs and left the one job that mattered stuck.
+            if FLAG_BRANCH_VERIFIED in job.flags:
+                # A code fix MOMUS verified on its branch, waiting for a person to merge it. Main still has
+                # the bug until then, so every scan re-sights it and a ticket arrives: that is expected, not
+                # a regression, and re-opening would push a new branch per tick (the praxis branch flood).
+                return job
             shipped = FLAG_DEPLOYED in job.flags
             # A shipped remediation is not redone by a DUPLICATE ticket — but it must be redone by a
             # REGRESSION, and the two look identical from here unless something dates them. The
@@ -338,6 +349,8 @@ class Conductor:
         """
         if job.state != JobState.DONE.value:
             return
+        if is_code_component(job.component):
+            return  # a source fix is reviewed and merged by a person, never unattended
         branch = str((job.result or {}).get("fix_branch") or "")
         if not branch or self.cfg.dry_run:
             return
@@ -385,6 +398,19 @@ class Conductor:
         That also means the branch exists before anything is built — which is the property that makes
         the whole thing reviewable, because a human can read the patch whether or not it ever ships.
         """
+        push, note = await self._push_fix_branch(job, patch)
+        if push is None:
+            return None, note
+
+        # ── BUILDING ───────────────────────────────────────────────────────
+        job.transition(JobState.BUILDING,
+                       f"asking the node agent to build {push.commit_sha[:12]} from {push.branch}")
+        self.store.upsert(job)
+        return await self._build(job, push)
+
+    async def _push_fix_branch(self, job: Job, patch: dict[str, Any]  # type: ignore[name-defined]
+                               ) -> tuple[Any, str]:
+        """Diff → commit on a new fix branch. ``(None, note)`` when it cannot be pushed (escalate)."""
         diff = str(patch.get("diff") or "")
         summary = str(patch.get("summary") or "")
 
@@ -411,11 +437,10 @@ class Conductor:
         self.observer.record_outbound(
             peer="gitea", skill="push-fix", finding_id=job.finding_id, state="completed",
             summary=f"{push.branch} @ {push.commit_sha[:12]}", artifacts=["fix-branch"])
+        return push, f"pushed {push.branch} @ {push.commit_sha[:12]}"
 
-        # ── BUILDING ───────────────────────────────────────────────────────
-        job.transition(JobState.BUILDING,
-                       f"asking the node agent to build {push.commit_sha[:12]} from {push.branch}")
-        self.store.upsert(job)
+    async def _build(self, job: Job, push: Any  # type: ignore[name-defined]
+                     ) -> tuple[dict[str, Any] | None, str]:
         order = BuildOrder(finding_id=job.finding_id, service=job.component, host=self._host_for(job.component),
                            commit_sha=push.commit_sha, branch=push.branch)
         if self._signer:
@@ -603,8 +628,15 @@ class Conductor:
             # `image` from here on is a digest THIS FLEET built from a commit in the repo, or the job
             # does not deploy at all.
             image = ""
+            code_fix = is_code_component(job.component)
             if self.cfg.dry_run:
                 image = str(patch.get("image") or "")   # dry-run keeps its synthetic value
+            elif code_fix:
+                # A finding in SOURCE (MOMUS's `code` target): nothing to build or deploy. The branch is the
+                # artifact, and MOMUS gates it by re-running the finding's rule on that branch.
+                pushed, note = await self._push_fix_branch(job, patch)
+                if pushed is None:
+                    return await self._finish(job, JobState.ESCALATED, note)
             else:
                 built, note = await self._push_and_build(job, patch)
                 if built is None:
@@ -689,6 +721,18 @@ class Conductor:
                                f"retest not fixed ({verdict.get('outcome')}): {verdict.get('detail','')}")
                 self.store.upsert(job)
                 continue  # loop back to FIXING for another attempt
+
+            if code_fix:
+                # MOMUS re-ran the finding's rule on the fix branch and it no longer fires. That is as far as
+                # the loop goes for source: no image, no deploy order, no auto-merge. A person reviews the
+                # branch and merges it; MOMUS then stops seeing the finding on main.
+                job.flag(FLAG_BRANCH_VERIFIED)
+                branch = str(job.result.get("fix_branch") or "")
+                commit = str(job.result.get("fix_commit") or "")[:12]
+                return await self._finish(
+                    job, JobState.DONE,
+                    f"MOMUS verified the fix on {branch} @ {commit} (gate verdict signed) — a code finding is "
+                    "not deployed by the loop; the branch waits for review and merge")
 
             # 3. DEPLOYING — sign a DeployOrder embedding MOMUS's fixed-verdict; the node agent ships it.
             # First, the last free moment to decline: the circuit breaker. A signed order is an

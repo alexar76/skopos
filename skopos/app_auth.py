@@ -348,6 +348,7 @@ def require_dashboard_auth(locale: str = "en") -> bool:
     if is_documentation_page():
         return True
 
+    # vx-ok: open without a password only when the operator sets SKOPOS_REQUIRE_DASHBOARD_AUTH=0; the default refuses
     if not dashboard_password_configured():
         if dashboard_auth_required():
             from skopos.ui_password_gate import maybe_prompt_password_setup

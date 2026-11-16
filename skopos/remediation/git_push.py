@@ -279,6 +279,7 @@ class GitPusher:
             # host keys in its data volume and a recreate keeps them. Only a loopback Gitea may go
             # unchecked, and only with SKOPOS_GIT_SKIP_HOST_KEY_LOOPBACK=1.
             if skip_host_key_check(self.cfg.repo_url):
+                # vx-ok: loopback Gitea only, and only with SKOPOS_GIT_SKIP_HOST_KEY_LOOPBACK=1 (see above)
                 checking = "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
             else:
                 known = os.path.expanduser(os.environ.get("SKOPOS_KNOWN_HOSTS") or "~/.skopos/known_hosts")

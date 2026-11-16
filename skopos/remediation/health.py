@@ -46,6 +46,7 @@ FLAG_REOPENED = "reopened"                          # a finding came back after 
 FLAG_BREAKER_OPEN = "breaker_open"                  # refused because the loop is quarantined
 FLAG_DEPLOYED = "deployed"                          # a real (non-dry-run) deploy happened
 FLAG_DRY_RUN = "dry_run"                            # closed without touching anything
+FLAG_BRANCH_VERIFIED = "branch_verified"            # a code fix MOMUS verified on its branch; waits for review
 
 TERMINAL = {JobState.DONE.value, JobState.FAILED.value, JobState.ESCALATED.value}
 
