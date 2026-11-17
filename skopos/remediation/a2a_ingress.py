@@ -282,6 +282,11 @@ def build_app(conductor: Conductor | None = None) -> FastAPI:
             "win_rate": snap.get("win_rate"),
             "breaker_open": bool(conductor.breaker.state.tripped),
             "needs_attention": snap.get("needs_attention", {}),
+            # Counts of jobs in the health window (24 h): the alerter pages when the fixer refused
+            # and sent no patch at all (scripts/ecosystem_alert.py probe_remediation_loop).
+            "window_s": snap.get("window_s"),
+            "fixer_refused_jobs": (snap.get("fixer") or {}).get("refused_jobs", 0),
+            "fixer_patched_jobs": (snap.get("fixer") or {}).get("patched_jobs", 0),
         }
 
     @app.get("/remediation/health")
@@ -313,6 +318,30 @@ def build_app(conductor: Conductor | None = None) -> FastAPI:
         was = conductor.breaker.state.reason
         conductor.breaker.clear(by="operator")
         return {"cleared": True, "was_tripped_for": was, "breaker": conductor.breaker.status()}
+
+    @app.post("/remediation/jobs/{finding_id}/review")
+    async def review(finding_id: str, request: Request) -> dict[str, Any]:
+        """Record a person's verdict on a branch MOMUS verified. Operator-only.
+
+        Body: {"verdict": "rejected", "branch": "momus/fix-<finding>-<n>", "reason": "..."}. Only
+        "rejected" is recorded here: an accepted branch is merged by a person, and main changing is
+        what closes the finding."""
+        token = os.environ.get("SKOPOS_OPERATOR_TOKEN", "").strip()
+        if not token:
+            raise HTTPException(status_code=503, detail="SKOPOS_OPERATOR_TOKEN is unset")
+        supplied = (request.headers.get("x-skopos-operator") or "").strip()
+        if not hmac.compare_digest(supplied, token):
+            raise HTTPException(status_code=403, detail="operator token required")
+        try:
+            body = await request.json()
+        except ValueError:
+            raise HTTPException(status_code=400, detail="JSON body required")
+        if not isinstance(body, dict) or body.get("verdict") != "rejected":
+            raise HTTPException(status_code=400, detail='only {"verdict": "rejected", ...} is recorded')
+        job, why = conductor.reject_branch(finding_id, str(body.get("branch") or ""), str(body.get("reason") or ""))
+        if job is None:
+            raise HTTPException(status_code=409, detail=why)
+        return {"recorded": True, "finding_id": finding_id, "state": job.state, "review": job.result.get("review")}
 
     @app.get("/metrics")
     async def metrics(request: Request) -> Response:

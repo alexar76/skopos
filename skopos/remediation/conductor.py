@@ -43,6 +43,9 @@ from skopos.remediation.health import (
     FLAG_REOPENED,
     FLAG_ROLLBACK_FAILED,
     FLAG_ROLLED_BACK,
+    FLAG_FIXER_REFUSED,
+    FLAG_PATCH_RECEIVED,
+    FLAG_REVIEW_REJECTED,
 )
 from skopos.remediation.jobs import Job, JobState, JobStore
 
@@ -321,6 +324,44 @@ class Conductor:
                 return job
         async with self._lock_for(fid):
             return await self._run(job)
+
+    def reject_branch(self, finding_id: str, branch: str, reason: str) -> tuple[Job | None, str]:
+        """A person read the branch MOMUS verified and said no. Returns (job, "") or (None, why not).
+
+        The gate checks that the finding's rule no longer matches, not that the code is right: on
+        2026-11-16 three of five verified branches resolved the name a second time and connected to
+        that unchecked answer. Without this a rejected branch stayed `branch_verified` until main
+        changed. The job becomes FAILED, so the next MOMUS ticket re-opens it through the usual path
+        (attempt budget, caps), and the reviewer's reason is what the fixer is told about its
+        previous attempt. Naming the exact branch keeps a rejection from landing on a newer one."""
+        job = self.store.get(finding_id)
+        if job is None:
+            return None, "unknown job"
+        if FLAG_BRANCH_VERIFIED not in job.flags or job.state != JobState.DONE.value:
+            return None, f"no verified branch is waiting for review (state {job.state})"
+        current = str((job.result or {}).get("fix_branch") or "")
+        if not branch or branch != current:
+            return None, f"the branch waiting for review is {current!r}, not {branch!r}"
+        reason = " ".join(str(reason or "").split())[:2000]
+        if not reason:
+            return None, "a rejection needs a reason: it is what the next fix attempt is told"
+        review = {"verdict": "rejected", "branch": branch, "reason": reason,
+                  "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        job.result = {**(job.result or {}), "review": review,
+                      "rejected_branches": [*(job.result or {}).get("rejected_branches", []), branch]}
+        job.flags = [f for f in job.flags if f != FLAG_BRANCH_VERIFIED]
+        job.flag(FLAG_REVIEW_REJECTED)
+        job.transition(JobState.FAILED, f"rejected in review: {branch}: {reason}")
+        self.store.upsert(job)
+        return job, ""
+
+    @staticmethod
+    def _review_feedback(job: Job) -> str:
+        review = (job.result or {}).get("review") or {}
+        if review.get("verdict") != "rejected":
+            return ""
+        return (f"A reviewer rejected the previous fix ({review.get('branch')}) after MOMUS's gate had passed it: "
+                f"{review.get('reason')}. Do not repeat that approach.")
 
     def _lock_for(self, finding_id: str):
         lock = self._locks.get(finding_id)
@@ -609,7 +650,7 @@ class Conductor:
         # same prompt returns the same patch: a live run burned all three attempts on the
         # identical rejected diff in eight seconds, each refused for the same reason, and
         # escalated having learned nothing it was already told.
-        previous_failure = ""
+        previous_failure = self._review_feedback(job)
         while job.attempts < self.cfg.max_attempts:
             job.attempts += 1
 
@@ -619,6 +660,7 @@ class Conductor:
             fix = await self.factory.request_fix(job.ticket, previous_failure=previous_failure,
                                                  attempt=job.attempts)
             if not fix.get("ok"):
+                job.flag(FLAG_FIXER_REFUSED)
                 # A misconfigured Factory is not a patch that failed — retrying it three times and
                 # then blaming the fix is the same mistake the inconclusive gate branch fixes above.
                 if fix.get("config_error"):
@@ -629,6 +671,7 @@ class Conductor:
                 self.store.upsert(job)
                 continue
             patch = fix.get("patch") or {}
+            job.flag(FLAG_PATCH_RECEIVED)
 
             # 2. PUSHING + BUILDING — turn the patch into a real, runnable image.
             #

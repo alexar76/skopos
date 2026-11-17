@@ -40,6 +40,11 @@ RULES: dict[str, tuple[Severity, str]] = {
     "VX-918-CHECK-THEN-CONNECT": (Severity.MEDIUM, "ssrf"),
     "VX-FWD-HEADER-TRUST": (Severity.MEDIUM, "authz"),
     "VX-SSH-NO-HOSTKEY": (Severity.MEDIUM, "integrity"),
+    # 2026-11-16, from published outside advisories (artifacts/momus-outside-cves-2026-11-16):
+    "VX-295-TLS-OFF": (Severity.MEDIUM, "integrity"),
+    "VX-918-FETCH-UNCHECKED": (Severity.HIGH, "ssrf"),
+    "VX-918-REDIRECT-AFTER-CHECK": (Severity.MEDIUM, "ssrf"),
+    "VX-306-ROUTE-NO-AUTH": (Severity.MEDIUM, "authz"),
 }
 
 #: How a fix is recognised: the shape each rule accepts. Shown to the fixer as the acceptance criterion.
@@ -53,6 +58,14 @@ FIX_SHAPE = {
     "VX-FWD-HEADER-TRUST": "read X-Real-IP / X-Forwarded-For only when the socket peer is a trusted proxy "
                            "(`if peer in trusted_proxies:` / `peer_is_local_proxy(peer)`), else use the peer",
     "VX-SSH-NO-HOSTKEY": "StrictHostKeyChecking=accept-new with a pinned UserKnownHostsFile",
+    "VX-295-TLS-OFF": "leave certificate checking on (pass a CA bundle for a private CA); relax it only under an "
+                      "`if` that limits it to a loopback peer, or where the code compares the certificate itself",
+    "VX-918-FETCH-UNCHECKED": "check the caller's URL before the request (scheme, resolve once, refuse private/"
+                              "loopback/link-local) and connect to the checked address",
+    "VX-918-REDIRECT-AFTER-CHECK": "fetch with redirects off (allow_redirects=False / follow_redirects=False) and "
+                                   "check every Location before following it",
+    "VX-306-ROUTE-NO-AUTH": "require a key, token or session on every state-changing route (a FastAPI dependency, "
+                            "a Flask before_request), or bind the app to loopback only",
 }
 
 _FIX_BRANCH = "refs/heads/momus/fix-{fid}-"

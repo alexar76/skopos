@@ -135,3 +135,82 @@ async def test_a_verified_branch_the_gate_still_accepts_is_left_alone(wired):
     await conductor.handle_ticket(dict(TICKET))
     await conductor.handle_ticket(dict(TICKET))
     assert len(calls["push"]) == 1 and calls["retest"] == [True, True]
+
+
+@pytest.mark.asyncio
+async def test_a_fixer_that_refuses_every_attempt_shows_in_the_health_counts(wired, monkeypatch):
+    """September to 2026-11-16 every ticket was refused (unverifiable post-quantum Blame), every job escalated, and
+    no number said "the fixer has written nothing". The counts the alerter reads now do."""
+    conductor, calls, _ = wired
+
+    async def refuse(ticket, **_):
+        calls["fix"] += 1
+        return {"ok": False, "error": "Blame carries a post-quantum signature this service cannot verify"}
+
+    monkeypatch.setattr(conductor.factory, "request_fix", refuse)
+    job = await conductor.handle_ticket(dict(TICKET))
+    assert job.state == JobState.ESCALATED.value and calls["fix"] == 2 and not calls["push"]
+    snap = conductor.health.snapshot()
+    assert snap["fixer"] == {"refused_jobs": 1, "patched_jobs": 0}
+    assert snap["needs_attention"]["fixer_refuses_everything"] == 1
+
+
+@pytest.mark.asyncio
+async def test_one_refusal_among_patches_is_not_the_alarm(wired):
+    conductor, _, state = wired
+    await conductor.handle_ticket(dict(TICKET))
+    snap = conductor.health.snapshot()
+    assert snap["fixer"]["patched_jobs"] == 1 and snap["needs_attention"]["fixer_refuses_everything"] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_rejected_branch_reopens_on_the_next_ticket_and_the_fixer_hears_why(wired, monkeypatch):
+    """2026-11-16: three verified branches were wrong (second DNS lookup, HTTPS to a bare IP) and stayed verified."""
+    conductor, calls, _ = wired
+    seen: list[str] = []
+
+    async def request_fix(ticket, previous_failure="", **_):
+        calls["fix"] += 1
+        seen.append(previous_failure)
+        return {"ok": True, "patch": {"diff": "--- a\n+++ b\n", "summary": "s"}}
+
+    monkeypatch.setattr(conductor.factory, "request_fix", request_fix)
+    await conductor.handle_ticket(dict(TICKET))
+    assert seen == [""]
+    job, why = conductor.reject_branch("mom-code-1", "momus/fix-mom-code-1-1",
+                                       "resolves the name again and connects to the unchecked answer")
+    assert job is not None and why == "" and job.state == JobState.FAILED.value
+    assert FLAG_BRANCH_VERIFIED not in job.flags and "review_rejected" in job.flags
+    again = await conductor.handle_ticket(dict(TICKET))
+    assert again.state == JobState.DONE.value and FLAG_BRANCH_VERIFIED in again.flags
+    assert "rejected the previous fix (momus/fix-mom-code-1-1)" in seen[-1] and "unchecked answer" in seen[-1]
+    assert again.result["rejected_branches"] == ["momus/fix-mom-code-1-1"]
+
+
+@pytest.mark.asyncio
+async def test_a_rejection_must_name_the_waiting_branch_and_give_a_reason(wired):
+    conductor, _, _ = wired
+    assert conductor.reject_branch("mom-code-1", "momus/fix-mom-code-1-1", "x") == (None, "unknown job")
+    await conductor.handle_ticket(dict(TICKET))
+    job, why = conductor.reject_branch("mom-code-1", "momus/fix-mom-code-1-7", "wrong")
+    assert job is None and "momus/fix-mom-code-1-1" in why
+    job, why = conductor.reject_branch("mom-code-1", "momus/fix-mom-code-1-1", "   ")
+    assert job is None and "reason" in why
+    assert conductor.store.get("mom-code-1").state == JobState.DONE.value
+
+
+def test_the_review_route_is_operator_only(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from skopos.remediation.a2a_ingress import build_app
+
+    cfg = RemediationConfig(data_dir=str(tmp_path / "rem"), conductor_key_path=str(tmp_path / "rem" / "c.key"))
+    monkeypatch.setenv("SKOPOS_OPERATOR_TOKEN", "op-secret")
+    client = TestClient(build_app(Conductor(cfg)))
+    body = {"verdict": "rejected", "branch": "momus/fix-x-1", "reason": "r"}
+    assert client.post("/remediation/jobs/mom-x/review", json=body).status_code == 403
+    r = client.post("/remediation/jobs/mom-x/review", json=body, headers={"x-skopos-operator": "op-secret"})
+    assert r.status_code == 409 and "unknown job" in r.text
+    r = client.post("/remediation/jobs/mom-x/review", json={**body, "verdict": "accepted"},
+                    headers={"x-skopos-operator": "op-secret"})
+    assert r.status_code == 400

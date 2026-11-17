@@ -47,6 +47,9 @@ FLAG_BREAKER_OPEN = "breaker_open"                  # refused because the loop i
 FLAG_DEPLOYED = "deployed"                          # a real (non-dry-run) deploy happened
 FLAG_DRY_RUN = "dry_run"                            # closed without touching anything
 FLAG_BRANCH_VERIFIED = "branch_verified"            # a code fix MOMUS verified on its branch; waits for review
+FLAG_FIXER_REFUSED = "fixer_refused"                # the AI-Factory fixer answered with an error, not a patch
+FLAG_PATCH_RECEIVED = "patch_received"              # ...and this one it did answer with a patch
+FLAG_REVIEW_REJECTED = "review_rejected"            # a person read the verified branch and said no
 
 TERMINAL = {JobState.DONE.value, JobState.FAILED.value, JobState.ESCALATED.value}
 
@@ -211,6 +214,11 @@ class LoopHealth:
             "time_to_fix_s": {"p50": _percentile(durations, 50), "p95": _percentile(durations, 95),
                               "n": len(durations)},
             "orders": self.orders.stats(),
+            # Jobs the fixer answered with a refusal / with a patch. From September to 2026-11-16 every
+            # ticket was refused (it could not verify MOMUS's post-quantum signature) and no number
+            # anywhere said so; refusals with no patch at all in the window is that shape.
+            "fixer": {"refused_jobs": flag_counts.get(FLAG_FIXER_REFUSED, 0),
+                      "patched_jobs": flag_counts.get(FLAG_PATCH_RECEIVED, 0)},
             # Anything here is a standing invitation for a human to look.
             "needs_attention": {
                 "rollback_failed": flag_counts.get(FLAG_ROLLBACK_FAILED, 0),
@@ -218,6 +226,8 @@ class LoopHealth:
                 "reopened": flag_counts.get(FLAG_REOPENED, 0),
                 "agent_never_claimed": flag_counts.get(FLAG_AGENT_NEVER_CLAIMED, 0),
                 "gate_inconclusive": flag_counts.get(FLAG_GATE_INCONCLUSIVE, 0),
+                "fixer_refuses_everything": int(flag_counts.get(FLAG_FIXER_REFUSED, 0) > 0
+                                                and flag_counts.get(FLAG_PATCH_RECEIVED, 0) == 0),
             },
         }
 
