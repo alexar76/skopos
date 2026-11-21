@@ -25,7 +25,7 @@ providers:
     kind: openai_compatible
     base_url: https://openrouter.ai/api/v1
     api_key_env: OPENROUTER_API_KEY
-    model: minimax/minimax-m3
+    model: qwen/qwen3.8-flash
     extra_headers:
       HTTP-Referer: https://stats.local
       X-Title: SKOPOS Dashboard

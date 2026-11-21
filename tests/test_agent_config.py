@@ -13,7 +13,7 @@ def test_load_agent_example():
     cfg = load_agent_config(str(path))
     assert cfg.default_provider == "openrouter"
     assert "openrouter" in cfg.providers
-    assert cfg.providers["openrouter"].model == "minimax/minimax-m3"
+    assert cfg.providers["openrouter"].model == "qwen/qwen3.8-flash"
     assert cfg.providers["openrouter"].base_url.startswith("https://")
 
 
