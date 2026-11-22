@@ -191,7 +191,8 @@ def prepare_display_df(df: pd.DataFrame) -> pd.DataFrame:
             non_null = out[col].dropna()
             if non_null.empty or (non_null % 1 == 0).all():
                 out[col] = out[col].astype("Int64")
-        elif out[col].dtype == object:
+        elif out[col].dtype == object or isinstance(out[col].dtype, pd.StringDtype):
+            # pandas 3 gives text columns StringDtype, where a missing value is NaN, not None.
             out[col] = out[col].map(_display_cell)
     return out
 

@@ -20,9 +20,12 @@ classifiers = [
 ]
 dependencies = [
     "streamlit>=1.66.1",
-    "pandas>=2.0",
+    # The image installs requirements.txt (pandas 2.2.2, plotly 5.23.0) and the suite passes there. pandas 3
+    # makes text columns StringDtype and plotly 6+ writes arrays as {"dtype","bdata"}; three dashboard
+    # tests fail under them, so the lock stays on the majors the image runs until a move is tested.
+    "pandas>=2.0,<3",
     "pillow>=13.0.0",
-    "plotly>=5.18",
+    "plotly>=5.18,<6",
     "pyyaml>=6.0",
     "paramiko>=5.0.0",
     "python-dotenv>=1.2.2",
@@ -36,10 +39,19 @@ dependencies = [
     # a hybrid verifier NEEDS: verify_signature_object fail-closes on a PQ-signed order it cannot
     # check, and this is the component that unlocks deploys.
     "aimarket-oracle-core[pqc]>=0.2",
+    # Imported directly by skopos/ but listed only in requirements.txt (the image): an install from
+    # this file, and the tests, failed with ModuleNotFoundError (tldextract, user-agents), or worked
+    # only because another package happens to pull them in (requests, python-dateutil, maxminddb).
+    "tldextract>=5.1",
+    "user-agents>=2.2",
+    "requests>=2.32",
+    "python-dateutil>=2.9",
+    "maxminddb>=2.6",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0"]
+# The remediation tests also import the sibling momus package: uv run --with-editable ../momus.
+dev = ["pytest>=8.0", "pytest-asyncio>=0.25"]
 postgres = ["psycopg[binary]>=3.2"]
 
 [project.scripts]
