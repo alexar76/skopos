@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
 import logging
@@ -11,6 +12,10 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
+
+# How long a hub may keep serving this node's catalogue when a re-read fails (RFC 5861), the same
+# period the hubs use themselves (AIMARKET_FEDERATED_MAX_UNVERIFIED_S).
+_STALE_IF_ERROR_S = 172800
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("skopos.api")
@@ -175,6 +180,29 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _send_document(self, payload: dict, *, max_age_s: int) -> None:
+        """A public discovery document with its validity stated in HTTP (RFC 9111 Cache-Control,
+        RFC 5861 stale-if-error, weak ETag per RFC 9110). A hub reads these to decide how long it
+        may keep serving this node's catalogue when a re-read fails; every other response stays
+        no-store. Both documents are re-signed on every request, so the ETag leaves out the
+        signature and the generation time and changes only when what they say changes."""
+        content = {k: v for k, v in payload.items() if k not in ("generated_at", "signature")}
+        digest = hashlib.sha256(json.dumps(content, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                                           default=str).encode("utf-8")).hexdigest()
+        names = {part.strip().removeprefix("W/") for part in (self.headers.get("If-None-Match") or "").split(",")}
+        not_modified = "*" in names or f'"{digest}"' in names
+        body = b"" if not_modified else json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(304 if not_modified else 200)
+        if not not_modified:
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+        self.send_header("ETag", f'W/"{digest}"')
+        self.send_header("Cache-Control", f"public, max-age={max_age_s}, stale-if-error={_STALE_IF_ERROR_S}")
+        self._send_cors()
+        self.end_headers()
+        if body:
+            self.wfile.write(body)
+
     def do_OPTIONS(self) -> None:  # noqa: N802
         self.send_response(204)
         self._send_cors()
@@ -255,13 +283,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/.well-known/ai-market.json":
             from skopos.economy.manifest import build_well_known
 
-            self._send_json(200, build_well_known(cfg))
+            self._send_document(build_well_known(cfg), max_age_s=60)
             return
 
         if path == "/ai-market/v2/manifest":
             from skopos.economy.manifest import build_v2_manifest
 
-            self._send_json(200, build_v2_manifest(cfg))
+            self._send_document(build_v2_manifest(cfg), max_age_s=300)
             return
 
         if path in ("/security/export", "/security/export/"):

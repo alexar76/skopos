@@ -169,3 +169,42 @@ def test_a_wrong_key_is_still_a_rejection_not_an_invitation():
     assert "_credential_presented" in src
     assert src.index("_credential_presented") < src.index("payment_required_body")
     assert callable(api_server._credential_presented)
+
+
+def test_the_discovery_documents_state_their_validity(eco_cfg: EconomyConfig):
+    """dawn@ietf.org, 2026-11-26 (REQ-PROP-5/6): the signed catalogue went out as `no-store`, so a
+    hub held this node's entries only two crawls after a failed read. The two public discovery
+    documents now state max-age, stale-if-error and a weak ETag (304 on a match), and the ETag
+    survives re-signing. Other responses stay no-store."""
+    import threading
+    import urllib.error
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+
+    import api_server
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), api_server.Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_port}"
+
+    def get(path, headers=None):
+        request = urllib.request.Request(base + path, headers=headers or {})
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                return response.status, dict(response.headers), response.read()
+        except urllib.error.HTTPError as error:
+            return error.code, dict(error.headers), error.read()
+
+    try:
+        for path, max_age in (("/ai-market/v2/manifest", 300), ("/.well-known/ai-market.json", 60)):
+            status, headers, body = get(path)
+            assert status == 200 and json.loads(body)
+            etag = headers["ETag"]
+            assert etag.startswith('W/"')
+            assert headers["Cache-Control"] == f"public, max-age={max_age}, stale-if-error=172800"
+            assert get(path)[1]["ETag"] == etag
+            status, _, body = get(path, {"If-None-Match": etag})
+            assert status == 304 and body == b""
+        assert get("/agent/ping")[1]["Cache-Control"] == "no-store"
+    finally:
+        server.shutdown()
