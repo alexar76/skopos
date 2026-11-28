@@ -67,5 +67,10 @@ def _agents(con: DbConnection) -> list[dict[str, Any]]:
         creds = list_credentials(con)
     except Exception:
         return []
-    return [{"server": c["server_name"], "last_seen_at": c.get("last_seen_at_utc")}
+    # clock_skew_s: this server's clock minus the time the agent stamped on its last accepted report
+    # (positive = the host's clock is behind). Kept from every report since the push protocol exists and
+    # shown to nobody until 2026-11-28, when the HISTOR host turned out to be 16 s behind after 11 days
+    # without one NTP answer: its log had been writing those times into signed records.
+    return [{"server": c["server_name"], "last_seen_at": c.get("last_seen_at_utc"),
+             "clock_skew_s": c.get("clock_skew_s")}
             for c in creds if not c.get("revoked_at_utc")]

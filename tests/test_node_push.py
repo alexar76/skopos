@@ -625,8 +625,9 @@ def test_the_export_names_every_live_agent_and_its_last_accepted_report(fleet, e
 
     key_id, secret = enrolled
     agents = build_export(fleet.con)["agents"]
-    assert agents == [{"server": agents[0]["server"], "last_seen_at": None}]
+    assert agents == [{"server": agents[0]["server"], "last_seen_at": None, "clock_skew_s": None}]
     handle_report(fleet.cfg, *signed(key_id, secret, document(), seq=1))
     agents = build_export(fleet.con)["agents"]
     assert len(agents) == 1 and agents[0]["last_seen_at"]
-    assert set(agents[0]) == {"server", "last_seen_at"}, "no key id or address leaves through the export"
+    assert set(agents[0]) == {"server", "last_seen_at", "clock_skew_s"}, "no key id or address leaves through the export"
+    assert isinstance(agents[0]["clock_skew_s"], int) and abs(agents[0]["clock_skew_s"]) <= 5
