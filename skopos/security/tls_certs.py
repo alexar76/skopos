@@ -215,6 +215,9 @@ def _status_for_days(days: int | None) -> str:
 def check_tls_cert(domain: str, *, port: int = 443, timeout: float = 8.0) -> TlsCertRecord:
     checked = now_utc_iso()
     ctx = ssl.create_default_context()
+    # Probe TLS 1.2+ only — never offer TLS 1.0/1.1 on the client side.
+    if hasattr(ssl, "TLSVersion"):
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     try:
         with socket.create_connection((domain, port), timeout=timeout) as sock:
             with ctx.wrap_socket(sock, server_hostname=domain) as ssock:
@@ -231,7 +234,7 @@ def check_tls_cert(domain: str, *, port: int = 443, timeout: float = 8.0) -> Tls
             not_after_utc=None,
             days_remaining=None,
             status="error",
-            error=str(exc)[:240],
+            error=type(exc).__name__,
             source="tls_probe",
             checked_at_utc=checked,
         )
