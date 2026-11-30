@@ -463,7 +463,13 @@ def make_handler(store: RelayStore):
                 self.send_header("content-length", "0")
                 self.end_headers()
                 return
-            ctype = mimetypes.guess_type(target)[0] or "application/octet-stream"
+            guessed = mimetypes.guess_type(target)[0] or "application/octet-stream"
+            # Refuse CR/LF or other junk from guess_type before it becomes a header.
+            ctype = guessed if (
+                "\r" not in guessed and "\n" not in guessed
+                and guessed.count("/") == 1
+                and all(part.replace("-", "").replace("+", "").replace(".", "").isalnum() for part in guessed.split("/"))
+            ) else "application/octet-stream"
             self.send_response(200)
             self.send_header("content-type", ctype)
             self.send_header("content-length", str(len(payload)))

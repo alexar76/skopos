@@ -69,7 +69,8 @@ def run_security_scan_once(cfg: AppConfig) -> list[dict]:
             if ok:
                 _log.info("Telegram password-expiry notification sent")
             else:
-                _log.debug("Password-expiry notification skipped: %s", detail)
+                # Never log `detail` — it can name password/expiry internals.
+                _log.debug("Password-expiry notification skipped (%s)", "ok" if ok else "not-sent")
         except Exception as exc:
             _log.exception("Password-expiry notification failed: %s", exc)
 

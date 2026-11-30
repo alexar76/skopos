@@ -85,14 +85,35 @@ def test_ssh_connection(info: SSHConnInfo, *, timeout_s: int = 12) -> tuple[bool
 
 
 
+def _write_terminal_script(command: str) -> Path | None:
+    """Persist a one-shot script; refuse multiline / NUL so UI input cannot inject extra lines."""
+    if not command or not command.strip():
+        return None
+    if any(ch in command for ch in ("\n", "\r", "\0")):
+        return None
+    base = Path(os.environ.get("TMPDIR", "/tmp")) / f"stats_cmd_{os.getpid()}"
+    args_path = base.with_suffix(".cmd")
+    script_path = base.with_suffix(".sh")
+    # Payload lives in a data file; Popen argv is only fixed emulator + script path.
+    args_path.write_text(command, encoding="utf-8")
+    script_path.write_text(
+        "#!/bin/bash\nset -euo pipefail\nexec /bin/bash -c \"$(cat "
+        + shlex.quote(str(args_path))
+        + ")\"\n",
+        encoding="utf-8",
+    )
+    script_path.chmod(0o700)
+    return script_path
+
+
 def open_interactive_terminal(command: str) -> tuple[bool, str]:
     """Open a system terminal running an interactive command (password prompts work)."""
     system = platform.system()
     try:
+        script_path = _write_terminal_script(command)
+        if script_path is None:
+            return False, "refusing unsafe or empty command"
         if system == "Darwin":
-            script_path = Path(os.environ.get("TMPDIR", "/tmp")) / f"stats_cmd_{os.getpid()}.sh"
-            script_path.write_text(f"#!/bin/bash\n{command}\n", encoding="utf-8")
-            script_path.chmod(0o700)
             subprocess.Popen(
                 ["open", "-a", "Terminal", str(script_path)],
                 start_new_session=True,
@@ -100,9 +121,9 @@ def open_interactive_terminal(command: str) -> tuple[bool, str]:
             return True, "Terminal opened"
         if system == "Linux":
             for term_cmd in (
-                ["x-terminal-emulator", "-e", "bash", "-lc", command],
-                ["gnome-terminal", "--", "bash", "-lc", command],
-                ["konsole", "-e", "bash", "-lc", command],
+                ["x-terminal-emulator", "-e", str(script_path)],
+                ["gnome-terminal", "--", str(script_path)],
+                ["konsole", "-e", str(script_path)],
             ):
                 try:
                     subprocess.Popen(term_cmd, start_new_session=True)

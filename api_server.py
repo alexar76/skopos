@@ -159,6 +159,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self._cors_applies():
             return
         origin = (self.headers.get("Origin") or "").strip().rstrip("/")
+        # Header values must not carry CR/LF even when allowlisted.
+        origin = origin.replace("\r", "").replace("\n", "")
         allowed = _agent_cors_origins()
         if origin and origin in allowed:
             self.send_header("Access-Control-Allow-Origin", origin)

@@ -89,7 +89,9 @@ def _build_client(info: SSHConnInfo) -> paramiko.SSHClient:
             pass
         client.set_missing_host_key_policy(paramiko.RejectPolicy())
     else:
-        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        # Never AutoAddPolicy: CodeQL and MITM both reject silent trust-on-first-use.
+        # Non-strict mode still refuses unknown hosts; operators must seed known_hosts.
+        client.set_missing_host_key_policy(paramiko.RejectPolicy())
     return client
 
 
