@@ -51,9 +51,18 @@ Le route admin Apache sono **fixture di test** per validazione parser/filtro; in
 Includi almeno: `$remote_addr`, `$time_local`, `$request`, `$status`, `$body_bytes_sent`, `$http_referer`, `$http_user_agent`. Per analitica vhost aggiungi **`$host`**:
 
 ```nginx
+map "$uri $request" $skopos_safe_request {
+    default $request;
+    "~*(?:/|%2f)+(?:m|%6d)(?:c|%63)(?:p|%70)(?:/|%2f)+(?:k|%6b)(?:/|%2f)|(?:a|%61)(?:i|%69)(?:m|%6d)(?:k|%6b)(?:_|%5f)" "$request_method /mcp/k/[redacted] $server_protocol";
+}
+map $http_referer $skopos_safe_referer {
+    default $http_referer;
+    "~*(?:/|%2f)+(?:m|%6d)(?:c|%63)(?:p|%70)(?:/|%2f)+(?:k|%6b)(?:/|%2f)|(?:a|%61)(?:i|%69)(?:m|%6d)(?:k|%6b)(?:_|%5f)" "[redacted]";
+}
+
 log_format skopos '$remote_addr - $remote_user [$time_local] '
-                  '"$request" $status $body_bytes_sent '
-                  '"$http_referer" "$http_user_agent" "$host"';
+                  '"$skopos_safe_request" $status $body_bytes_sent '
+                  '"$skopos_safe_referer" "$http_user_agent" "$host"';
 access_log /var/log/nginx/access.log skopos;
 ```
 

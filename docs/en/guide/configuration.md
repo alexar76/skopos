@@ -34,8 +34,17 @@ You don't list domains anywhere — SKOPOS groups every request by its **domain*
 
 ```nginx
 # /etc/nginx/nginx.conf — inside the http { } block
+map "$uri $request" $skopos_safe_request {
+    default $request;
+    "~*(?:/|%2f)+(?:m|%6d)(?:c|%63)(?:p|%70)(?:/|%2f)+(?:k|%6b)(?:/|%2f)|(?:a|%61)(?:i|%69)(?:m|%6d)(?:k|%6b)(?:_|%5f)" "$request_method /mcp/k/[redacted] $server_protocol";
+}
+map $http_referer $skopos_safe_referer {
+    default $http_referer;
+    "~*(?:/|%2f)+(?:m|%6d)(?:c|%63)(?:p|%70)(?:/|%2f)+(?:k|%6b)(?:/|%2f)|(?:a|%61)(?:i|%69)(?:m|%6d)(?:k|%6b)(?:_|%5f)" "[redacted]";
+}
+
 log_format skopos '$host $remote_addr - $remote_user [$time_local] '
-                  '"$request" $status $body_bytes_sent "$http_referer" "$http_user_agent"';
+                  '"$skopos_safe_request" $status $body_bytes_sent "$skopos_safe_referer" "$http_user_agent"';
 
 access_log /var/log/nginx/access.log skopos;
 ```
