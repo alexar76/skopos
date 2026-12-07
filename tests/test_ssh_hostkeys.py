@@ -63,10 +63,11 @@ def test_strict_mode_installs_reject_policy(monkeypatch, tmp_path):
     assert isinstance(client._policy, paramiko.RejectPolicy)
 
 
-def test_relaxed_mode_installs_autoadd_policy(monkeypatch):
+def test_relaxed_mode_still_rejects_unknown_hosts(monkeypatch):
+    # Non-strict mode no longer AutoAdds fingerprints (CodeQL / MITM).
     monkeypatch.setenv("SKOPOS_SSH_STRICT_HOST_KEYS", "0")
     client = ssh_mod._build_client(SSHConnInfo(host="h", port=22, user="u"))
-    assert isinstance(client._policy, paramiko.AutoAddPolicy)
+    assert isinstance(client._policy, paramiko.RejectPolicy)
 
 
 def test_a_corrupt_trust_store_is_not_treated_as_trusting_nothing(monkeypatch, tmp_path):

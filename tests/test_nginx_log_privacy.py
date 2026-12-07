@@ -85,6 +85,10 @@ def test_preserves_original_backup_and_permissions(tmp_path, monkeypatch):
 def test_pingblip_installs_private_formats_on_bootstrap_tls_and_redirect_servers():
     root = MODULE.parents[2]
     nginx = root / "pingblip" / "deploy" / "nginx"
+    if not nginx.is_dir():
+        import pytest
+
+        pytest.skip("pingblip tree is not present in the skopos satellite checkout")
     privacy = (nginx / "pingblip-log-privacy.conf").read_text()
     assert privacy.count(patch.SENSITIVE) == 2
     for name in ("pingblip.conf", "pingblip.bootstrap.conf"):
