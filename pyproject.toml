@@ -43,6 +43,8 @@ dependencies = [
     # this file, and the tests, failed with ModuleNotFoundError (tldextract, user-agents), or worked
     # only because another package happens to pull them in (requests, python-dateutil, maxminddb).
     "tldextract>=5.1",
+    # tldextract uses filelock for its suffix-list cache.
+    "filelock>=4.3.3",
     "user-agents>=2.2",
     "requests>=2.32",
     "python-dateutil>=2.9",
