@@ -14,7 +14,9 @@ BACKUP = Path("/etc/nginx/nginx.conf.bak-skopos-host")
 ACCESS = re.compile(
     r"(?m)^(?P<indent>[ \t]*)access_log[ \t]+/var/log/nginx/access\.log"
     r"(?:[ \t]+(?P<format>skopos|combined_redacted))?"
-    r"(?P<options>(?:[ \t]+\w+=[^;\n]+)*)[ \t]*;"
+    # Option values stop at whitespace: `[^;\n]+` also matched the spaces the next option
+    # starts with, so a long run of them backtracked exponentially (CodeQL py/redos).
+    r"(?P<options>(?:[ \t]+\w+=[^;\s]+)*)[ \t]*;"
 )
 INITIAL_FORMAT = (
     # The Host value is only written to the access log here; it selects no upstream and builds no URL.
