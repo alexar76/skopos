@@ -24,6 +24,7 @@ def _tool_entry(cfg: EconomyConfig, spec: CapabilitySpec) -> dict[str, Any]:
         "source_hub": base,
         "source_hub_name": "SKOPOS",
         "invoke_url": cfg.invoke_url,
+        **({"representative_queries": list(spec.representative_queries)} if spec.representative_queries else {}),
     }
 
 
@@ -102,6 +103,8 @@ def build_supply_manifest(cfg: EconomyConfig) -> list[dict[str, Any]]:
                 "publisher_id": cfg.publisher_id,
                 "input_schema": spec.input_schema,
                 "output_schema": spec.output_schema,
+                **({"representative_queries": list(spec.representative_queries)}
+                   if spec.representative_queries else {}),
             }
         )
     return out

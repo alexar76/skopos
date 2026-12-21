@@ -15,11 +15,19 @@ class CapabilitySpec:
     input_schema: dict[str, Any]
     output_schema: dict[str, Any]
     p50_latency_ms: int = 800
+    # Sample requests a buyer might make (aimarket-protocol spec §3.1 representative_queries): hubs rank
+    # search by them and ARD registries index by them.
+    representative_queries: tuple[str, ...] = ()
 
 
 CAPABILITIES: tuple[CapabilitySpec, ...] = (
     CapabilitySpec(
         capability_id="skopos.fleet.status@v1",
+        representative_queries=(
+            "is the operator's server fleet healthy",
+            "which of these servers are down",
+            "fleet uptime and load summary",
+        ),
         name="Fleet status",
         # Every description here names WHOSE fleet. They report on the operator's own
         # servers and take no input about the caller's — a buyer reading "fleet security
@@ -46,6 +54,11 @@ CAPABILITIES: tuple[CapabilitySpec, ...] = (
     ),
     CapabilitySpec(
         capability_id="skopos.security.posture@v1",
+        representative_queries=(
+            "security posture of the operator's servers",
+            "open ports and TLS problems on a fleet",
+            "which servers need security fixes",
+        ),
         name="Security posture",
         description=(
             "Security score, grade, top alerts and expert remarks for the operator's own "
@@ -74,6 +87,11 @@ CAPABILITIES: tuple[CapabilitySpec, ...] = (
     ),
     CapabilitySpec(
         capability_id="skopos.traffic.summary@v1",
+        representative_queries=(
+            "web traffic summary for the operator's sites",
+            "top paths and status codes from nginx",
+            "how many visitors and bots today",
+        ),
         name="Traffic summary",
         description=(
             "Recent nginx/Apache traffic aggregates — requests, unique IPs, top segment, "
@@ -100,6 +118,11 @@ CAPABILITIES: tuple[CapabilitySpec, ...] = (
     ),
     CapabilitySpec(
         capability_id="skopos.briefing@v1",
+        representative_queries=(
+            "daily briefing on the operator's fleet",
+            "what changed on my servers today",
+            "summary of fleet health traffic and security",
+        ),
         name="Fleet health briefing",
         description=(
             "Human-language health summary of the operator's own fleet (modelmarket.dev) — "
