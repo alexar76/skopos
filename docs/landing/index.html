@@ -644,8 +644,7 @@ document.querySelectorAll(".langsw button").forEach(btn => {
 })();
 
 const saved = (() => { try { return localStorage.getItem("skopos-landing-lang"); } catch (_) { return null; } })();
-const browser = (navigator.language || "en").slice(0, 2);
-setLang(saved || (I18N[browser] ? browser : "ru"));
+setLang(saved && I18N[saved] ? saved : "en");
 </script>
 <script type="module">
 import { mountGlobeScene } from "./globe.js";
