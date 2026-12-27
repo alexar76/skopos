@@ -27,7 +27,7 @@ def _enabled(monkeypatch):
 
 
 def _finding(**over):
-    base = {"finding_id": "mom-1", "target": "canary", "severity": "high", "seen_count": 5,
+    base = {"finding_id": "mom-1", "target": "praxis", "severity": "high", "seen_count": 5,
             "probe": "free_tier_ceiling_bypass", "status": "raw"}
     base.update(over)
     return base
@@ -103,8 +103,8 @@ class TestEvidence:
         d = _pilot(tmp_path).decide(_finding(seen_count=2), history=[], now=time.time())
         assert d.dispatch and "reproduced 2x" in d.reason
 
-    def test_the_hub_waits_longer_than_the_canary(self, tmp_path):
-        """The canary exists to be broken and fixed; the hub is a revenue path."""
+    def test_the_hub_waits_longer_than_a_practice_target(self, tmp_path):
+        """A practice target exists to be broken and fixed; the hub is a revenue path."""
         now = time.time()
         pilot = _pilot(tmp_path)
         assert not pilot.decide(_finding(target="hub", seen_count=2), history=[], now=now).dispatch
@@ -175,14 +175,14 @@ class TestEvidence:
 class TestItDoesNotSpendTwiceForOneBug:
     def test_the_same_finding_is_not_redispatched_while_cooling_down(self, tmp_path):
         now = time.time()
-        history = [{"at": now - 3600, "finding_id": "mom-1", "component": "canary",
+        history = [{"at": now - 3600, "finding_id": "mom-1", "component": "praxis",
                     "dispatched": True}]
         d = _pilot(tmp_path).decide(_finding(), history=history, now=now)
         assert not d.dispatch and "cooling down" in d.reason
 
     def test_after_the_cooldown_it_may_go_again(self, tmp_path):
         now = time.time()
-        history = [{"at": now - 7 * 3600, "finding_id": "mom-1", "component": "canary",
+        history = [{"at": now - 7 * 3600, "finding_id": "mom-1", "component": "praxis",
                     "dispatched": True}]
         assert _pilot(tmp_path).decide(_finding(), history=history, now=now).dispatch
 
@@ -190,26 +190,26 @@ class TestItDoesNotSpendTwiceForOneBug:
         now = time.time()
         history = [{"at": now - 100, "finding_id": f"other-{i}", "component": "gaia",
                     "dispatched": True} for i in range(4)]
-        d = _pilot(tmp_path).decide(_finding(), history=history, now=now)
+        d = _pilot(tmp_path).decide(_finding(target="hub"), history=history, now=now)
         assert not d.dispatch and "daily cap reached" in d.reason
 
     def test_a_per_component_daily_cap(self, tmp_path):
         now = time.time()
-        history = [{"at": now - 100, "finding_id": f"c-{i}", "component": "canary",
+        history = [{"at": now - 100, "finding_id": f"c-{i}", "component": "praxis",
                     "dispatched": True} for i in range(2)]
         d = _pilot(tmp_path).decide(_finding(), history=history, now=now)
-        assert not d.dispatch and "daily cap for canary" in d.reason
+        assert not d.dispatch and "daily cap for praxis" in d.reason
 
     def test_yesterdays_dispatches_do_not_count_against_today(self, tmp_path):
         now = time.time()
-        history = [{"at": now - 90000, "finding_id": f"old-{i}", "component": "canary",
+        history = [{"at": now - 90000, "finding_id": f"old-{i}", "component": "praxis",
                     "dispatched": True} for i in range(9)]
         assert _pilot(tmp_path).decide(_finding(), history=history, now=now).dispatch
 
     def test_a_refused_dispatch_does_not_consume_the_cap(self, tmp_path):
         """Otherwise a run of MOMUS 403s would silently use up the day's budget."""
         now = time.time()
-        history = [{"at": now - 100, "finding_id": f"f-{i}", "component": "canary",
+        history = [{"at": now - 100, "finding_id": f"f-{i}", "component": "praxis",
                     "dispatched": False} for i in range(9)]
         assert _pilot(tmp_path).decide(_finding(), history=history, now=now).dispatch
 
@@ -319,7 +319,7 @@ def _reconciling_pilot(tmp_path, monkeypatch, *, moved):
 def test_an_absorbed_dispatch_is_refunded_and_stops_counting(tmp_path, monkeypatch):
     pilot = _reconciling_pilot(tmp_path, monkeypatch, moved={"mom-1": False})
     now = time.time()
-    history = [{"at": now - 3600, "finding_id": "mom-1", "component": "canary",
+    history = [{"at": now - 3600, "finding_id": "mom-1", "component": "praxis",
                 "severity": "high", "dispatched": True}]
     reconciled = pilot.reconcile(history, now=now)
     assert any(h.get("refund_of") for h in reconciled)
@@ -330,7 +330,7 @@ def test_an_absorbed_dispatch_is_refunded_and_stops_counting(tmp_path, monkeypat
 def test_a_dispatch_that_started_work_is_never_refunded(tmp_path, monkeypatch):
     pilot = _reconciling_pilot(tmp_path, monkeypatch, moved={"mom-1": True})
     now = time.time()
-    history = [{"at": now - 3600, "finding_id": "mom-1", "component": "canary",
+    history = [{"at": now - 3600, "finding_id": "mom-1", "component": "praxis",
                 "severity": "high", "dispatched": True}]
     reconciled = pilot.reconcile(history, now=now)
     assert not any(h.get("refund_of") for h in reconciled)
@@ -341,7 +341,7 @@ def test_an_unreachable_conductor_never_refunds(tmp_path, monkeypatch):
     """Over-refunding turns the daily cap into no cap. Unknown must read as spent."""
     pilot = _reconciling_pilot(tmp_path, monkeypatch, moved={"mom-1": None})
     now = time.time()
-    history = [{"at": now - 3600, "finding_id": "mom-1", "component": "canary",
+    history = [{"at": now - 3600, "finding_id": "mom-1", "component": "praxis",
                 "severity": "high", "dispatched": True}]
     reconciled = pilot.reconcile(history, now=now)
     assert not any(h.get("refund_of") for h in reconciled)
@@ -351,7 +351,7 @@ def test_an_unreachable_conductor_never_refunds(tmp_path, monkeypatch):
 def test_a_refund_is_written_once_not_on_every_tick(tmp_path, monkeypatch):
     pilot = _reconciling_pilot(tmp_path, monkeypatch, moved={"mom-1": False})
     now = time.time()
-    history = [{"at": now - 3600, "finding_id": "mom-1", "component": "canary",
+    history = [{"at": now - 3600, "finding_id": "mom-1", "component": "praxis",
                 "severity": "high", "dispatched": True}]
     first = pilot.reconcile(history, now=now)
     second = pilot.reconcile(first, now=now + 1)
@@ -365,9 +365,9 @@ def test_refunding_frees_the_component_cap_for_a_real_regression(tmp_path, monke
     pilot = _reconciling_pilot(tmp_path, monkeypatch, moved={"mom-absorbed": False, "mom-real": True})
     now = time.time()
     history = [
-        {"at": now - 7200, "finding_id": "mom-real", "component": "canary",
+        {"at": now - 7200, "finding_id": "mom-real", "component": "praxis",
          "severity": "high", "dispatched": True},
-        {"at": now - 7100, "finding_id": "mom-absorbed", "component": "canary",
+        {"at": now - 7100, "finding_id": "mom-absorbed", "component": "praxis",
          "severity": "high", "dispatched": True},
     ]
     effective = ap.Autopilot.effective(pilot.reconcile(history, now=now))
@@ -382,7 +382,7 @@ def test_a_refunded_finding_is_no_longer_cooling_down(tmp_path, monkeypatch):
     """No work was started, so there is nothing to stay off — cooldown must lift with the slot."""
     pilot = _reconciling_pilot(tmp_path, monkeypatch, moved={"mom-1": False})
     now = time.time()
-    history = [{"at": now - 3600, "finding_id": "mom-1", "component": "canary",
+    history = [{"at": now - 3600, "finding_id": "mom-1", "component": "praxis",
                 "severity": "high", "dispatched": True}]
     effective = ap.Autopilot.effective(pilot.reconcile(history, now=now))
     decision = pilot.decide(_finding(finding_id="mom-1", seen_count=8),
@@ -454,7 +454,7 @@ def test_a_dispatch_inside_the_window_is_left_alone(tmp_path, monkeypatch):
     """Too soon to call it dead: the job may still be starting."""
     pilot = _reconciling_pilot(tmp_path, monkeypatch, moved={"mom-1": False})
     now = time.time()
-    history = [{"at": now - 30, "finding_id": "mom-1", "component": "canary",
+    history = [{"at": now - 30, "finding_id": "mom-1", "component": "praxis",
                 "severity": "high", "dispatched": True}]
     assert not any(h.get("refund_of") for h in pilot.reconcile(history, now=now))
 
@@ -470,9 +470,9 @@ def test_refunding_one_dispatch_does_not_strike_out_its_tickmate(tmp_path, monke
     now = time.time()
     stamp = now - 3600  # identical, as a single tick writes it
     history = [
-        {"at": stamp, "finding_id": "mom-working", "component": "canary",
+        {"at": stamp, "finding_id": "mom-working", "component": "praxis",
          "severity": "high", "dispatched": True},
-        {"at": stamp, "finding_id": "mom-absorbed", "component": "canary",
+        {"at": stamp, "finding_id": "mom-absorbed", "component": "praxis",
          "severity": "high", "dispatched": True},
     ]
     effective = ap.Autopilot.effective(pilot.reconcile(history, now=now))
@@ -530,7 +530,7 @@ def test_the_freshness_gate_can_be_turned_off(tmp_path, monkeypatch):
 def _cooling(tmp_path, seen=8):
     pilot = ap.Autopilot(state_path=str(tmp_path / "d.jsonl"))
     now = time.time()
-    history = [{"at": now - 60, "finding_id": "mom-1", "component": "canary",
+    history = [{"at": now - 60, "finding_id": "mom-1", "component": "praxis",
                 "severity": "high", "dispatched": True}]
     finding = _finding(finding_id="mom-1", seen_count=seen, last_seen_at=ap._iso_utc(now - 30))
     return pilot, finding, history, now
@@ -567,11 +567,21 @@ def test_a_lifted_cooldown_is_still_bounded_by_the_daily_cap(tmp_path, monkeypat
     monkeypatch.setenv("AUTOPILOT_MAX_PER_COMPONENT_PER_DAY", "2")
     pilot = ap.Autopilot(state_path=str(tmp_path / "d.jsonl"))
     now = time.time()
-    history = [{"at": now - 300, "finding_id": "mom-1", "component": "canary",
+    history = [{"at": now - 300, "finding_id": "mom-1", "component": "praxis",
                 "severity": "high", "dispatched": True},
-               {"at": now - 120, "finding_id": "mom-1", "component": "canary",
+               {"at": now - 120, "finding_id": "mom-1", "component": "praxis",
                 "severity": "high", "dispatched": True}]
     finding = _finding(finding_id="mom-1", seen_count=9, last_seen_at=ap._iso_utc(now - 10))
     d = pilot.decide(finding, history=history, now=now, job_state=lambda fid: "escalated")
     assert d.dispatch is False
     assert "cap" in d.reason
+
+
+# ── the canary is looked at, never repaired ──────────────────────────────────
+def test_the_canary_is_scanned_and_never_sent_for_repair(tmp_path):
+    """Owner, 2026-12-27. It is broken on purpose, so MOMUS has something to find: a source fix that got
+    through would end that for good, and every ticket for it took a practice slot from praxis."""
+    for name in ("canary", "momus-canary"):
+        d = _pilot(tmp_path).decide(_finding(target=name, seen_count=9999), history=[], now=time.time())
+        assert not d.dispatch, d
+    assert "canary" in ap.DEFAULT_SCAN_ROTA and "canary" not in ap.policy()

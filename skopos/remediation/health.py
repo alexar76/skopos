@@ -49,6 +49,9 @@ FLAG_DRY_RUN = "dry_run"                            # closed without touching an
 FLAG_BRANCH_VERIFIED = "branch_verified"            # a code fix MOMUS verified on its branch; waits for review
 FLAG_FIXER_REFUSED = "fixer_refused"                # the AI-Factory fixer answered with an error, not a patch
 FLAG_PATCH_RECEIVED = "patch_received"              # ...and this one it did answer with a patch
+FLAG_OPERATOR_NEEDED = "operator_needed"            # the fixer cannot start until an operator clears something
+FLAG_OUT_OF_SCOPE = "out_of_scope"                  # ...because this component was never enabled for patches
+FLAG_ALREADY_CORRECT = "already_correct"            # the fixer says the source is right: a rollout is missing, not a patch
 FLAG_REVIEW_REJECTED = "review_rejected"            # a person read the verified branch and said no
 
 TERMINAL = {JobState.DONE.value, JobState.FAILED.value, JobState.ESCALATED.value}
@@ -59,6 +62,22 @@ def _parse_ts(ts: str) -> float:
         return time.mktime(time.strptime(ts, "%Y-%m-%dT%H:%M:%SZ"))
     except (ValueError, TypeError):
         return 0.0
+
+
+def _patched_since(job: dict[str, Any], cutoff: float) -> bool:
+    """Did the fixer send this job a patch inside the window?
+
+    The flag alone cannot say: it stays on a job for life. From 2026-12-12 the fixer refused every
+    ticket for two weeks while praxis kept a `patch_received` from the autumn, so "refused, and no
+    patch at all" was never true and the alert built for exactly that stayed silent."""
+    if FLAG_PATCH_RECEIVED not in (job.get("flags") or []):
+        return False
+    stamps = [str((job.get("result") or {}).get("last_patch_at") or "")]
+    # Jobs written before `last_patch_at`: a patch is committed to a branch the moment it arrives.
+    stamps += [str(e.get("ts") or "") for e in job.get("history") or []
+               if e.get("state") == JobState.PUSHING.value]
+    known = [_parse_ts(s) for s in stamps if s]
+    return max(known) >= cutoff if known else True
 
 
 def _percentile(values: list[float], pct: float) -> float:
@@ -172,6 +191,8 @@ class LoopHealth:
         for job in self.jobs.all():          # newest first
             if job.component != component or job.state not in TERMINAL:
                 continue
+            if FLAG_ALREADY_CORRECT in job.flags:
+                continue    # no patch was tried, so none failed
             if job.state == JobState.DONE.value:
                 break
             streak += 1
@@ -193,6 +214,8 @@ class LoopHealth:
 
         terminal = sum(by_state.get(s, 0) for s in TERMINAL)
         done = by_state.get(JobState.DONE.value, 0)
+        cutoff = time.time() - self.window_s
+        patched = sum(_patched_since(job, cutoff) for job in recent)
         deployed = flag_counts.get(FLAG_DEPLOYED, 0)
         rolled_back = flag_counts.get(FLAG_ROLLED_BACK, 0)
         deploys_total, deploys_per_component = self.deploys_today()
@@ -218,7 +241,7 @@ class LoopHealth:
             # ticket was refused (it could not verify MOMUS's post-quantum signature) and no number
             # anywhere said so; refusals with no patch at all in the window is that shape.
             "fixer": {"refused_jobs": flag_counts.get(FLAG_FIXER_REFUSED, 0),
-                      "patched_jobs": flag_counts.get(FLAG_PATCH_RECEIVED, 0)},
+                      "patched_jobs": patched},
             # Anything here is a standing invitation for a human to look.
             "needs_attention": {
                 "rollback_failed": flag_counts.get(FLAG_ROLLBACK_FAILED, 0),
@@ -227,7 +250,7 @@ class LoopHealth:
                 "agent_never_claimed": flag_counts.get(FLAG_AGENT_NEVER_CLAIMED, 0),
                 "gate_inconclusive": flag_counts.get(FLAG_GATE_INCONCLUSIVE, 0),
                 "fixer_refuses_everything": int(flag_counts.get(FLAG_FIXER_REFUSED, 0) > 0
-                                                and flag_counts.get(FLAG_PATCH_RECEIVED, 0) == 0),
+                                                and patched == 0),
             },
         }
 

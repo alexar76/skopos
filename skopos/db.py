@@ -452,21 +452,19 @@ def prune_old_requests(con: DbConnection, retention_days: int) -> int:
 
     Storage limitation (GDPR Art. 5(1)(e)): a request log need not be kept
     forever. ``retention_days`` of 0 or less keeps everything, so the default
-    changes nothing. Rows with no usable timestamp are left alone — they carry no
-    age to judge, and :func:`skopos.collector._sane_ts` already makes them rare.
-    Returns the number of rows removed.
+    changes nothing. A row with no usable time is judged by when it was stored: a
+    container's log (uvicorn) carries no time at all, so such rows are not rare
+    and would stay for good. Returns the number of rows removed.
     """
     if not retention_days or retention_days <= 0:
         return 0
     cutoff = (datetime.now(tz=timezone.utc) - timedelta(days=retention_days)).isoformat()
-    cur = con.execute(
-        "DELETE FROM http_requests WHERE ts_utc IS NOT NULL AND ts_utc < ?",
-        (cutoff,),
-    )
+    removed = 0
+    for age in ("ts_utc < ?", "ts_utc IS NULL AND ingested_at_utc < ?"):
+        cur = con.execute(f"DELETE FROM http_requests WHERE {age}", (cutoff,))
+        removed += max(0, getattr(cur._cursor if con.backend == "postgresql" else cur, "rowcount", 0) or 0)
     con.commit()
-    if con.backend == "postgresql":
-        return getattr(cur._cursor, "rowcount", 0) or 0
-    return getattr(cur, "rowcount", 0) or 0
+    return removed
 
 
 def upsert_collector_status(

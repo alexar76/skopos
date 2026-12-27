@@ -69,8 +69,8 @@ parse → clamp → redact URL secrets → geo + ASN lookup (full IP) → reduce
 
 ### Retention
 
-`http_retention_days` (config key, or `SKOPOS_HTTP_RETENTION_DAYS`) deletes rows
-older than N days, once per collect cycle — no separate cron. The default is
+`http_retention_days` (config key, or `SKOPOS_HTTP_RETENTION_DAYS`) deletes stored requests
+and refused connection attempts (`port_knock_events`) older than N days, once per collect cycle — no separate cron. The default is
 **90 days**; set it to `0` to keep everything. Ninety days is long enough for
 security investigation and month-over-month trends, and short enough to satisfy
 storage-limitation expectations even before anonymisation is counted.

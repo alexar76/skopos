@@ -99,13 +99,17 @@ def build_app(conductor: Conductor | None = None) -> FastAPI:
     # /metrics. Those bodies are the whole self-healing state — findings, components, order ids,
     # host names, breaker posture — handed to whatever a workflow decided to run.
     #
-    # Any control token the legitimate callers already hold is accepted; there is no new secret to
-    # distribute. When none is configured this stays open, because a conductor with no tokens at
-    # all is a dry-run box and refusing its own dashboard would teach nobody anything.
+    # Any control token the legitimate callers already hold is accepted, and SKOPOS_READER_TOKEN,
+    # which reads and does nothing else. When none is configured this stays open, because a
+    # conductor with no tokens at all is a dry-run box and refusing its own dashboard would teach
+    # nobody anything.
     _reader_tokens = tuple(t for t in (
         os.environ.get("SKOPOS_OPERATOR_TOKEN", "").strip(),
         os.environ.get("SKOPOS_AGENT_TOKEN", "").strip(),
         a2a_token,
+        # For a caller that only reads (the autopilot): it opens nothing but these routes, where
+        # each of the three above can also start, claim or clear something.
+        os.environ.get("SKOPOS_READER_TOKEN", "").strip(),
     ) if t)
 
     def _require_reader(request: Request) -> None:
@@ -113,7 +117,8 @@ def build_app(conductor: Conductor | None = None) -> FastAPI:
             return
         supplied = ((request.headers.get("x-skopos-operator")
                      or request.headers.get("x-agent-token")
-                     or request.headers.get("x-a2a-token")) or "").strip()
+                     or request.headers.get("x-a2a-token")
+                     or request.headers.get("x-skopos-reader")) or "").strip()
         # compare against every accepted token, and never short-circuit on the first mismatch
         ok = False
         for token in _reader_tokens:

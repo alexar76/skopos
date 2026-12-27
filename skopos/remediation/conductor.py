@@ -31,6 +31,7 @@ from skopos.remediation.deploy_order import (
 )
 from skopos.remediation.git_push import GitPusher, provenance_record, valid_finding_id
 from skopos.remediation.health import (
+    FLAG_ALREADY_CORRECT,
     FLAG_BRANCH_VERIFIED,
     FLAG_AGENT_NEVER_CLAIMED,
     FLAG_AGENT_REFUSED,
@@ -44,6 +45,8 @@ from skopos.remediation.health import (
     FLAG_ROLLBACK_FAILED,
     FLAG_ROLLED_BACK,
     FLAG_FIXER_REFUSED,
+    FLAG_OPERATOR_NEEDED,
+    FLAG_OUT_OF_SCOPE,
     FLAG_PATCH_RECEIVED,
     FLAG_REVIEW_REJECTED,
 )
@@ -55,6 +58,17 @@ log = logging.getLogger(__name__)
 def is_code_component(component: str) -> bool:
     """A ticket from MOMUS's `code` target blames a source area (`code:<dir>`), not a running service."""
     return str(component or "").startswith("code:")
+
+
+#: MOMUS's test fixture has to stay broken: a source repair of it on the default branch would leave the
+#: auditor with nothing to prove itself on. Its fix branches are never merged, whatever the switch says.
+NEVER_MERGED = frozenset({"canary", "momus-canary"})
+#: States in which some process is supposed to be working on the job.
+LIVE_STATES = frozenset(s.value for s in (
+    JobState.FIXING, JobState.PUSHING, JobState.BUILDING, JobState.RETESTING,
+    JobState.DEPLOYING, JobState.VERIFYING))
+#: Facts about one run, dropped when the next run starts.
+RUN_FLAGS = frozenset({FLAG_FIXER_REFUSED, FLAG_OPERATOR_NEEDED, FLAG_OUT_OF_SCOPE, FLAG_ALREADY_CORRECT})
 
 
 def _utc_now() -> str:
@@ -147,6 +161,7 @@ class Conductor:
         from skopos.remediation.a2a_observer import A2AObserver
         self.observer = A2AObserver(self.cfg.data_dir)
         self._locks: dict[str, asyncio.Lock] = {}   # one live remediation per finding
+        self._running: set[str] = set()             # findings THIS process is working on now
         # Published deploy orders. The fleet agents are PUSH-ONLY (no inbound port), so they poll
         # this queue instead of being called — see order_queue.py for why pull is the right shape.
         from skopos.remediation.order_queue import OrderQueue
@@ -252,16 +267,24 @@ class Conductor:
                                       f"governance + external verifier, never auto-remediated")
         # One live job per finding: N concurrent posts used to spawn N loops mutating one Job, each
         # able to reach DEPLOYING and get an order signed while `attempts` was incremented by all.
-        if job.state in (JobState.FIXING.value, JobState.RETESTING.value,
-                         JobState.DEPLOYING.value, JobState.VERIFYING.value):
+        if fid in self._running:
             return job
+        if job.state in LIVE_STATES:
+            # A live state with nobody behind it: the process that was working on it is gone. The state
+            # was believed for ever, so the canary's job stood in "fixing" from 2026-08-30 to 2026-12-26
+            # and every ticket for it was swallowed.
+            job.attempts = 0
+            job.flag(FLAG_REOPENED)
+            job.transition(JobState.RECEIVED,
+                           f"re-opened: the run that left it in '{job.state}' was cut off "
+                           "(the conductor restarted); attempt budget reset")
         # A NEW ticket for a job that already reached a terminal state re-opens it with a fresh
         # attempt budget. Without this a single transient failure (a patch that had not landed yet,
         # an unauthorised gate call) left the job ESCALATED for ever and the finding could never be
         # remediated even after the fix shipped — the same "temporary problem, permanent damage"
         # shape as consuming a dedup identity on an unsettled HELD payout. DONE is left alone: a
         # finished remediation should not be redone by a duplicate ticket.
-        if job.state in (JobState.FAILED.value, JobState.ESCALATED.value):
+        elif job.state in (JobState.FAILED.value, JobState.ESCALATED.value):
             job.attempts = 0
             # A finding coming back is the whack-a-mole signal: the loop "closed" something that was
             # not closed. Counted so a rising reopen count is visible even while every individual
@@ -292,14 +315,15 @@ class Conductor:
                 verdict = await self._retest_observed(fid, "recheck", candidate=True)
                 if verdict.get("fixed") or str(verdict.get("outcome") or "") == "inconclusive":
                     return job
+                if fid in self._running:   # another ticket got here while the gate was answering
+                    return job
                 job.attempts = 0
                 job.flags = [f for f in job.flags if f != FLAG_BRANCH_VERIFIED]
                 job.flag(FLAG_REOPENED)
                 job.transition(JobState.RECEIVED,
                                "re-opened: the gate no longer accepts the verified branch "
                                f"({verdict.get('detail', '') or verdict.get('outcome')})")
-                async with self._lock_for(fid):
-                    return await self._run(job)
+                return await self._drive(job)
             shipped = FLAG_DEPLOYED in job.flags
             # A shipped remediation is not redone by a DUPLICATE ticket — but it must be redone by a
             # REGRESSION, and the two look identical from here unless something dates them. The
@@ -322,8 +346,17 @@ class Conductor:
                                "or a build that predates deploy flags) and this conductor is now live")
             else:
                 return job
-        async with self._lock_for(fid):
-            return await self._run(job)
+        return await self._drive(job)
+
+    async def _drive(self, job: Job) -> Job:  # type: ignore[name-defined]
+        """Run the job, and be known to be running it for exactly that long."""
+        self._running.add(job.finding_id)
+        try:
+            async with self._lock_for(job.finding_id):
+                job.flags = [f for f in job.flags if f not in RUN_FLAGS]
+                return await self._run(job)
+        finally:
+            self._running.discard(job.finding_id)
 
     def reject_branch(self, finding_id: str, branch: str, reason: str) -> tuple[Job | None, str]:
         """A person read the branch MOMUS verified and said no. Returns (job, "") or (None, why not).
@@ -405,6 +438,8 @@ class Conductor:
             return
         if is_code_component(job.component):
             return  # a source fix is reviewed and merged by a person, never unattended
+        if job.component in NEVER_MERGED:
+            return
         branch = str((job.result or {}).get("fix_branch") or "")
         if not branch or self.cfg.dry_run:
             return
@@ -650,20 +685,35 @@ class Conductor:
         # same prompt returns the same patch: a live run burned all three attempts on the
         # identical rejected diff in eight seconds, each refused for the same reason, and
         # escalated having learned nothing it was already told.
-        previous_failure = self._review_feedback(job)
+        review = self._review_feedback(job)
+        previous_failure = ""
         while job.attempts < self.cfg.max_attempts:
             job.attempts += 1
 
             # 1. FIXING — the AI-Factory writes a patch.
             job.transition(JobState.FIXING, f"attempt {job.attempts}: requesting fix from AI-Factory")
             self.store.upsert(job)
-            fix = await self.factory.request_fix(job.ticket, previous_failure=previous_failure,
+            # The reviewer's reason goes with EVERY attempt. It used to be overwritten by the first refusal, so
+            # attempt 2 no longer knew what a person had said about the branch before it (2026-11-17).
+            told = "\n".join(t for t in (previous_failure, review) if t)
+            fix = await self.factory.request_fix(job.ticket, previous_failure=told,
                                                  attempt=job.attempts)
+            if not fix.get("ok") and fix.get("code") == FLAG_ALREADY_CORRECT:
+                # Not a fixer that broke, and not a repair either: what runs still has the bug. Asking again
+                # would only press the model to invent a change, so a person gets it now.
+                job.flag(FLAG_ALREADY_CORRECT)
+                missing = ("a new scan should no longer report it" if is_code_component(job.component)
+                           else "if that is right, the service needs a rollout, not a patch")
+                return await self._finish(job, JobState.ESCALATED,
+                                          f"nothing to patch: {fix.get('error')}; {missing}")
             if not fix.get("ok"):
-                job.flag(FLAG_FIXER_REFUSED)
+                # A component nobody enabled for patches is a standing choice, not a fixer that broke.
+                out_of_scope = fix.get("code") == "no_scope"
+                job.flag(FLAG_OUT_OF_SCOPE if out_of_scope else FLAG_FIXER_REFUSED)
                 # A misconfigured Factory is not a patch that failed — retrying it three times and
                 # then blaming the fix is the same mistake the inconclusive gate branch fixes above.
                 if fix.get("config_error"):
+                    job.flag(FLAG_OPERATOR_NEEDED)
                     return await self._finish(job, JobState.ESCALATED,
                                               f"cannot request a fix: {fix.get('error')}")
                 previous_failure = str(fix.get("error") or "")
@@ -672,6 +722,7 @@ class Conductor:
                 continue
             patch = fix.get("patch") or {}
             job.flag(FLAG_PATCH_RECEIVED)
+            job.result["last_patch_at"] = _utc_now()
 
             # 2. PUSHING + BUILDING — turn the patch into a real, runnable image.
             #

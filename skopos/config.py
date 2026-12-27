@@ -151,7 +151,7 @@ class AppConfig:
     asn_tsv_path: str | None = None
     poll_interval_seconds: int = 5
     batch_lines_per_server: int = 4000
-    #: Delete stored request rows older than this many days, once per collect
+    #: Delete stored requests and refused connection attempts older than this many days, once per collect
     #: cycle. Default 90; 0 keeps everything. See :func:`skopos.db.prune_old_requests`.
     http_retention_days: int = 90
     #: Store the fleet's own requests to itself (monitors, health checks) as rows. Off, they

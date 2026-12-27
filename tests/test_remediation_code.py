@@ -188,6 +188,24 @@ async def test_a_rejected_branch_reopens_on_the_next_ticket_and_the_fixer_hears_
 
 
 @pytest.mark.asyncio
+async def test_the_reviewer_s_reason_goes_with_every_attempt(wired, monkeypatch):
+    """2026-11-17: attempt 2 was told only that attempt 1 had failed; what a person had said was gone."""
+    conductor, calls, _ = wired
+    await conductor.handle_ticket(dict(TICKET))
+    conductor.reject_branch("mom-code-1", "momus/fix-mom-code-1-1", "connects to the unchecked answer")
+    seen: list[str] = []
+
+    async def refuse(ticket, previous_failure="", **_):
+        seen.append(previous_failure)
+        return {"ok": False, "error": "the patch does not parse"}
+
+    monkeypatch.setattr(conductor.factory, "request_fix", refuse)
+    await conductor.handle_ticket(dict(TICKET))
+    assert len(seen) >= 2 and all("connects to the unchecked answer" in s for s in seen)
+    assert seen[1].startswith("the patch does not parse") and "does not parse" not in seen[0]
+
+
+@pytest.mark.asyncio
 async def test_a_rejection_must_name_the_waiting_branch_and_give_a_reason(wired):
     conductor, _, _ = wired
     assert conductor.reject_branch("mom-code-1", "momus/fix-mom-code-1-1", "x") == (None, "unknown job")

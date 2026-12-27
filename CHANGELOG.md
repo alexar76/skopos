@@ -3,6 +3,13 @@
 All notable changes to SKOPOS (self-hosted nginx analytics & AI security) are documented here.
 
 
+## [Unreleased]
+
+### Changed
+- **Refused connection attempts have an end date.** `port_knock_events` rows older than `http_retention_days` (default 90, 0 keeps
+  everything) are deleted in the same pass as stored requests; before, nothing ever removed them. An attempt without a usable time is
+  judged by when it was stored, and so is now a stored request without one (a container's log line). New index `idx_port_knock_ts`, created on the next start.
+
 ## [0.3.0] — 2026-11-03
 
 ### Added

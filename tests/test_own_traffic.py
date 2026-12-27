@@ -16,6 +16,7 @@ from skopos.config import load_config
 from skopos.db import connect, init_db, prune_dedup
 from skopos.log_sources import LogSource
 from skopos.own_traffic import is_own, own_addresses
+from skopos.security.store import init_security_db
 
 SRC = LogSource(id="file:/var/log/nginx/access.log", kind="file", parser="nginx")
 FLEET = "9.9.9.9"
@@ -163,16 +164,45 @@ def test_the_api_applies_retention_where_nodes_push(tmp_path, monkeypatch):
         stamp = (now - timedelta(days=age)).isoformat()
         con.execute("INSERT INTO http_requests(server_name, ts_utc, line_raw, ingested_at_utc) VALUES('pushed',?,'x',?)",
                     (stamp, stamp))
+    for age in (120, 10):  # a container's log line, which carries no time
+        con.execute("INSERT INTO http_requests(server_name, ts_utc, line_raw, ingested_at_utc) VALUES('pushed',NULL,'x',?)",
+                    ((now - timedelta(days=age)).isoformat(),))
     con.commit()
+    _knocks(con, now)
 
-    assert api_server._apply_retention() == (2, 1)
+    assert api_server._apply_retention() == (2, 2, 2)
+    assert {r[0] for r in con.execute("SELECT line_sha1 FROM port_knock_events").fetchall()} == {"new", "undated-new"}
     assert con.execute("SELECT count(*) FROM ingested_lines").fetchone()[0] == 1
-    assert con.execute("SELECT count(*) FROM http_requests").fetchone()[0] == 1
-    assert api_server._apply_retention() == (0, 0)
+    assert con.execute("SELECT count(*) FROM http_requests").fetchone()[0] == 2
+    assert api_server._apply_retention() == (0, 0, 0)
 
     monkeypatch.setenv("SKOPOS_DEDUP_RETENTION_DAYS", "0")
     path.write_text(path.read_text().replace("http_retention_days: 90", "http_retention_days: 0"))
-    assert api_server._apply_retention() == (0, 0)
+    assert api_server._apply_retention() == (0, 0, 0)
+
+
+def _knocks(con, now):
+    """Refused connection attempts, dated and undated, on both sides of 90 days."""
+    init_security_db(con)
+    for name, seen, stored in (("old", 91, 91), ("new", 89, 89), ("undated-old", None, 91), ("undated-new", None, 1)):
+        con.execute(
+            "INSERT INTO port_knock_events(server_name, remote_addr, event_type, ts_utc, line_raw, line_sha1, ingested_at_utc)"
+            " VALUES('pushed', '8.8.8.8', 'ufw_block', ?, 'x', ?, ?)",
+            (seen and (now - timedelta(days=seen)).isoformat(), name, (now - timedelta(days=stored)).isoformat()))
+    con.commit()
+
+
+def test_a_collect_cycle_drops_old_connection_attempts_too(db, tmp_path):
+    from skopos.collector import collect_once
+
+    path = tmp_path / "c.yml"
+    path.write_text(
+        f"db_path: {tmp_path / 't.sqlite3'}\nservers:\n"
+        "  - name: pushed\n    source: ssh_nginx_access_log\n    transport: agent-push\n"
+        "    address: 9.9.9.9\n    nginx: {access_log_path: /var/log/nginx/access.log}\n")
+    _knocks(db, datetime.now(timezone.utc))
+    collect_once(load_config(str(path)))
+    assert db.execute("SELECT count(*) FROM port_knock_events").fetchone()[0] == 2
 
 
 def test_pruning_reads_rows_by_name_as_postgres_returns_them(db):

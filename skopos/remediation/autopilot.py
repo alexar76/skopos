@@ -39,10 +39,13 @@ import json
 import logging
 import os
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
+
+from skopos.remediation.health import FLAG_ALREADY_CORRECT, FLAG_BRANCH_VERIFIED, FLAG_OPERATOR_NEEDED
 
 logger = logging.getLogger("skopos.autopilot")
 
@@ -61,17 +64,27 @@ DENIED_COMPONENTS: frozenset[str] = frozenset({
 #: What may be dispatched without a human, per component. Declared, never inferred: a component
 #: that is not here is not dispatched, and adding one is a deliberate act.
 #:
-#: `min_sightings` is the conservatism dial. The canary exists to be broken and fixed, so two
+#: `min_sightings` is the conservatism dial. A practice target exists to be broken and fixed, so two
 #: sightings is enough; the hub is a revenue path, so it waits for three — a defect that shows up
 #: in three separate scans is not a flake.
+#:
+#: The canary is not here (owner, 2026-12-27): it is scanned, but never sent for repair. It is broken on
+#: purpose so that MOMUS has something to find; a source fix that got through would end that for good
+#: (momus/docs/proving-the-loop.md). Its own toggle is `POST /canary/fix`.
 DEFAULT_POLICY: dict[str, dict[str, Any]] = {
     # The practice target: no consumers, a documented intent to be repaired, and a test gate
-    # that decides whether the repair was real. Two sightings, same as the canary.
+    # that decides whether the repair was real.
     "praxis": {"severities": ["critical", "high"], "min_sightings": 2},
-    "canary": {"severities": ["critical", "high"], "min_sightings": 2},
     "gaia": {"severities": ["critical", "high"], "min_sightings": 2},
     "hub": {"severities": ["critical", "high"], "min_sightings": 3},
 }
+
+#: Fixtures that are broken on purpose. Their findings never end, so under the shared daily cap they
+#: took five of its eight slots every day (2026-12) and a real finding had to wait behind a drill.
+#: They get a small cap of their own and never count against the one real findings use.
+PRACTICE_COMPONENTS = frozenset({"canary", "momus-canary", "praxis"})
+
+MAX_REFUNDS_PER_FINDING_PER_DAY = 2
 
 #: Which targets get scanned, in order. Scanning something with no policy entry is still useful —
 #: the finding is recorded and a human can act on it — so this list is deliberately wider than
@@ -211,6 +224,12 @@ class Autopilot:
         self.cooldown_s = _float_env("AUTOPILOT_COOLDOWN_S", 6 * 3600)
         self.max_per_day = _int_env("AUTOPILOT_MAX_PER_DAY", 4)
         self.max_per_component_per_day = _int_env("AUTOPILOT_MAX_PER_COMPONENT_PER_DAY", 2)
+        self.max_practice_per_day = _int_env("AUTOPILOT_MAX_PRACTICE_PER_DAY", 3)
+        self._refusal_logged = False
+        # Read-only access to the conductor's job state (SKOPOS_READER_TOKEN on its side).
+        self.conductor_token = os.environ.get("AUTOPILOT_CONDUCTOR_TOKEN", "").strip()
+        # A job only a person can move is asked about again once in this long, not every pass.
+        self.parked_retry_s = _float_env("AUTOPILOT_PARKED_RETRY_S", 86400)
         # How long a dispatch has to show up as work before we call it absorbed. Generous:
         # the conductor transitions within seconds, so ten minutes is slack, not a deadline.
         self.reconcile_window_s = _float_env("AUTOPILOT_RECONCILE_WINDOW_S", 600)
@@ -234,6 +253,37 @@ class Autopilot:
             fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
     # ── reconciliation: a ticket nobody acted on cost nothing ───────────────────
+    def _job(self, finding_id: str) -> dict[str, Any] | None:
+        """The conductor's job for this finding: ``{}`` when it has none, None when it cannot say.
+
+        A refusal is logged. From 2026-09-11 to 2026-12-26 the conductor answered every one of these
+        with 403 (its read routes had been given a token, this caller had not), "cannot tell" was
+        handled as designed, and so no refund happened for three months without a word about it.
+        """
+        headers = {"X-Skopos-Reader": self.conductor_token} if self.conductor_token else {}
+        try:
+            r = httpx.get(f"{self.conductor_url}/remediation/jobs/{finding_id}",
+                          headers=headers, timeout=20.0)
+            if r.status_code == 404:
+                return {}
+            if r.status_code in (401, 403):
+                if not self._refusal_logged:
+                    logger.error("the conductor refuses to show job state (HTTP %s): no refunds, and the "
+                                 "daily caps fill with tickets that did nothing. Set "
+                                 "AUTOPILOT_CONDUCTOR_TOKEN to its SKOPOS_READER_TOKEN", r.status_code)
+                self._refusal_logged = True   # once per pass, not once per ticket
+                return None
+            r.raise_for_status()
+            payload = r.json()
+        except (httpx.HTTPError, ValueError):
+            return None
+        if not isinstance(payload, dict):
+            return None
+        if payload.get("error") == "unknown_job":
+            return {}
+        job = payload.get("job") or payload
+        return job if isinstance(job, dict) else None
+
     def _job_moved_after(self, finding_id: str, at: float) -> bool | None:
         """Did the conductor's job for this finding start work in response to OUR ticket?
 
@@ -249,42 +299,54 @@ class Autopilot:
         the daily cap into no cap at all, which is the one failure mode a budget exists to
         prevent. Only a definite "nothing happened" refunds.
         """
-        try:
-            r = httpx.get(f"{self.conductor_url}/remediation/jobs/{finding_id}", timeout=20.0)
-            if r.status_code == 404:
-                # No job at all: the ticket never became work.
-                return False
-            r.raise_for_status()
-            payload = r.json() or {}
-        except (httpx.HTTPError, ValueError):
+        job = self._job(finding_id)
+        if job is None:
             return None
-        job = payload.get("job") or payload
+        if not job:
+            # No job at all: the ticket never became work.
+            return False
         history = job.get("history")
         if not isinstance(history, list):
             return None
+        return any(self._in_window(str((entry or {}).get("ts") or ""), at) for entry in history)
+
+    def _in_window(self, ts: str, at: float) -> bool:
         # Same ISO-8601 UTC shape the whole loop uses, so string order is time order.
-        opened = _iso_utc(at - self.reconcile_grace_s)
-        closes = _iso_utc(at + self.reconcile_window_s)
-        for entry in history:
-            ts = str((entry or {}).get("ts") or "")
-            if ts.endswith("Z") and opened <= ts <= closes:
-                return True
-        return False
+        return (ts.endswith("Z") and _iso_utc(at - self.reconcile_grace_s) <= ts
+                <= _iso_utc(at + self.reconcile_window_s))
+
+    def _refused_before_any_work(self, finding_id: str, at: float) -> bool:
+        """Did OUR ticket end at once on something only a person can clear (no patch scope, a spent
+        model budget)? The job moved, so it is not absorbed, but nothing was authored or paid for."""
+        job = self._job(finding_id) or {}
+        return (FLAG_OPERATOR_NEEDED in (job.get("flags") or [])
+                and str(job.get("state") or "").lower() == "escalated"
+                and int(job.get("attempts") or 0) <= 1
+                and self._in_window(str(job.get("updated_at") or ""), at))
+
+    def parked(self, finding_id: str) -> str:
+        """Why another ticket cannot move this finding's job until a person acts, or ""."""
+        job = self._job(finding_id) or {}
+        flags = job.get("flags") or []
+        state = str(job.get("state") or "").lower()
+        if state == "done" and FLAG_BRANCH_VERIFIED in flags:
+            branch = str((job.get("result") or {}).get("fix_branch") or "a fix branch")
+            return f"MOMUS verified {branch}; it waits for a person to review and merge"
+        if state == "escalated" and (FLAG_OPERATOR_NEEDED in flags or FLAG_ALREADY_CORRECT in flags):
+            last = (job.get("history") or [{}])[-1]
+            return str((last or {}).get("note") or "the fixer needs an operator")[:200]
+        return ""
 
     #: Job states that mean "nobody is working on this any more".
     TERMINAL_JOB_STATES = frozenset({"done", "escalated", "failed", "cancelled"})
 
     def _job_state(self, finding_id: str) -> str | None:
         """The conductor's state for this finding, or None if it cannot be read."""
-        try:
-            r = httpx.get(f"{self.conductor_url}/remediation/jobs/{finding_id}", timeout=20.0)
-            if r.status_code == 404:
-                return ""
-            r.raise_for_status()
-            payload = r.json() or {}
-        except (httpx.HTTPError, ValueError):
+        job = self._job(finding_id)
+        if job is None:
             return None
-        job = payload.get("job") or payload
+        if not job:
+            return ""
         state = job.get("state")
         return str(state).lower() if isinstance(state, str) else None
 
@@ -302,10 +364,15 @@ class Autopilot:
 
         A refund clears the cooldown too, and for the same reason: the cooldown exists so we
         do not pile tickets onto work already in flight. There is no work.
+
+        One finding gets a slot back twice a day at most. Refund and re-send feed each other, so
+        without a limit a ticket that never takes hold goes out on every pass, whatever the cause.
         """
         refunded = _refunded_keys(history)
         day_ago = now - 86400
         out = list(history)
+        given_back = Counter(h.get("finding_id") for h in history
+                             if h.get("refund_of") and float(h.get("at") or 0) > day_ago)
         for entry in history:
             at = float(entry.get("at") or 0)
             fid = str(entry.get("finding_id") or "")
@@ -313,17 +380,24 @@ class Autopilot:
                 continue
             if now - at < self.reconcile_window_s:
                 continue  # too soon to call it dead — the job may still be starting
+            if given_back[fid] >= MAX_REFUNDS_PER_FINDING_PER_DAY:
+                continue
             moved = self._job_moved_after(fid, at)
-            if moved is not False:
+            if moved is False:
+                reason = ("refunded: the conductor started no work for this ticket "
+                          "(absorbed as a duplicate of a finished remediation)")
+            elif moved and self._refused_before_any_work(fid, at):
+                reason = "refunded: the fixer refused before any work; an operator has to clear it"
+            else:
                 continue
             record = {"at": now, "finding_id": fid,
                       "component": entry.get("component"), "severity": entry.get("severity"),
                       "refund_of": at, "dispatched": False,
-                      "reason": "refunded: the conductor started no work for this ticket "
-                                "(absorbed as a duplicate of a finished remediation)"}
+                      "reason": reason}
             self._record(record)
             out.append(record)
             refunded.add((fid, at))
+            given_back[fid] += 1
         return out
 
     @staticmethod
@@ -336,7 +410,10 @@ class Autopilot:
 
     # ── the rule ────────────────────────────────────────────────────────────────
     def decide(self, finding: dict[str, Any], *, history: list[dict[str, Any]],
-               now: float, job_state=None) -> DispatchDecision:
+               now: float, job_state=None, parked=None,
+               journal: list[dict[str, Any]] | None = None) -> DispatchDecision:
+        """``history`` is what the caps and the cooldown see (refunds struck out); ``journal`` is
+        everything sent, which is what the pause for a parked job has to look at."""
         component = str(finding.get("target") or "")
         severity = str(finding.get("severity") or "").lower()
         seen = int(finding.get("seen_count") or 1)
@@ -398,9 +475,22 @@ class Autopilot:
             if state is None or state not in self.TERMINAL_JOB_STATES:
                 return no("already dispatched recently — cooling down")
 
+        # A refund lifts the cooldown, so without this a job waiting for a person got a ticket on
+        # every pass: 1,069 canary tickets in September 2026.
+        sent = [float(h.get("at") or 0) for h in (history if journal is None else journal)
+                if h.get("finding_id") == fid and h.get("dispatched")]
+        if parked and sent and now - max(sent) < self.parked_retry_s:
+            why_parked = parked(fid)
+            if why_parked:
+                return no(f"waiting for a person: {why_parked}")
+
         day_ago = now - 86400
-        today = [h for h in history if float(h.get("at") or 0) > day_ago and h.get("dispatched")]
-        if len(today) >= self.max_per_day:
+        practice = component in PRACTICE_COMPONENTS
+        today = [h for h in history if float(h.get("at") or 0) > day_ago and h.get("dispatched")
+                 and (h.get("component") in PRACTICE_COMPONENTS) == practice]
+        if practice and len(today) >= self.max_practice_per_day:
+            return no(f"daily cap for practice targets reached ({self.max_practice_per_day})")
+        if not practice and len(today) >= self.max_per_day:
             return no(f"daily cap reached ({self.max_per_day}) — refusing to keep spending")
         same = [h for h in today if h.get("component") == component]
         if len(same) >= self.max_per_component_per_day:
@@ -491,13 +581,14 @@ class Autopilot:
                     "skopos_findings": reported}
         scans = [self.scan(t) for t in self.scan_rota] if scan else []
         now = time.time()
+        self._refusal_logged = False
         # Before spending anything, get back what was never spent.
         raw = self.reconcile(self._history(), now=now)
         history = self.effective(raw)
         decisions: list[DispatchDecision] = []
         for finding in self.findings():
             decision = self.decide(finding, history=history, now=now,
-                                   job_state=self._job_state)
+                                   job_state=self._job_state, parked=self.parked, journal=raw)
             decisions.append(decision)
             if not decision.dispatch:
                 continue
@@ -518,6 +609,7 @@ class Autopilot:
             # well as across ticks — three eligible findings in one pass must not all go out
             # under a cap of two.
             history.append(entry)
+            raw.append(entry)
         return {
             "enabled": True,
             "skopos_findings": reported,

@@ -30,6 +30,7 @@ from .geoip import GeoIPResolver, is_private_ip
 from .host_infer import infer_host
 from .log_sources import LogSource, fetch_lines, host_hint, parse_line, resolve_log_sources
 from .own_traffic import is_own, own_addresses
+from .security.store import prune_old_knocks
 
 
 @dataclass(frozen=True)
@@ -422,6 +423,7 @@ def collect_once(
     if retention_days > 0:
         try:
             prune_old_requests(con, retention_days)
+            prune_old_knocks(con, retention_days)
         except Exception:
             try:
                 con.connection.rollback()

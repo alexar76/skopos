@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
 from ..db import DbConnection, now_utc_iso, sha1_hex
@@ -70,6 +71,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_port_knock_dedup
   ON port_knock_events(server_name, line_sha1);
 CREATE INDEX IF NOT EXISTS idx_port_knock_server_ts
   ON port_knock_events(server_name, ts_utc DESC);
+CREATE INDEX IF NOT EXISTS idx_port_knock_ts
+  ON port_knock_events(ts_utc);
 CREATE INDEX IF NOT EXISTS idx_port_knock_remote
   ON port_knock_events(remote_addr, server_name);
 CREATE INDEX IF NOT EXISTS idx_port_knock_port
@@ -163,6 +166,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_port_knock_dedup
   ON port_knock_events(server_name, line_sha1);
 CREATE INDEX IF NOT EXISTS idx_port_knock_server_ts
   ON port_knock_events(server_name, ts_utc DESC);
+CREATE INDEX IF NOT EXISTS idx_port_knock_ts
+  ON port_knock_events(ts_utc);
 CREATE INDEX IF NOT EXISTS idx_port_knock_remote
   ON port_knock_events(remote_addr, server_name);
 CREATE INDEX IF NOT EXISTS idx_port_knock_port
@@ -399,6 +404,24 @@ def insert_knock_events(
             raise
     con.commit()
     return inserted
+
+
+def prune_old_knocks(con: DbConnection, retention_days: int) -> int:
+    """Delete refused connection attempts older than ``retention_days`` (0 keeps them). Returns rows removed.
+
+    They hold a network address like a stored request does, so the same age applies. An attempt whose line carried
+    no usable time is judged by when it was stored.
+    """
+    if not retention_days or retention_days <= 0:
+        return 0
+    init_security_db(con)
+    cutoff = (datetime.now(tz=timezone.utc) - timedelta(days=retention_days)).isoformat()
+    removed = 0
+    for age in ("ts_utc < ?", "ts_utc IS NULL AND ingested_at_utc < ?"):
+        cur = con.execute(f"DELETE FROM port_knock_events WHERE {age}", (cutoff,))
+        removed += max(0, getattr(cur._cursor if con.backend == "postgresql" else cur, "rowcount", 0) or 0)
+    con.commit()
+    return removed
 
 
 def load_knock_events(
