@@ -5,7 +5,31 @@ All notable changes to SKOPOS (self-hosted nginx analytics & AI security) are do
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-12-27
+
+### Security
+- **An unknown SSH host key is always refused.** Non-strict mode used to accept it. If you run that way, put the hosts'
+  keys in `known_hosts` before upgrading, or the collector cannot connect.
+- Certificate checks offer TLS 1.2 and newer only. The nginx log formats SKOPOS suggests hide AIMarket access keys in
+  addresses and referers.
+- The terminal launcher refuses a command with line breaks and runs it from a script file.
+
+### Added
+- **The repair loop says when it needs a person.** A verified fix branch waits for review, a reviewer can reject it with
+  a reason (`POST /remediation/jobs/{finding_id}/review`, operator token), and the fixer may answer that the source is
+  already right. A job left behind by a restart is picked up again.
+- `SKOPOS_READER_TOKEN` opens the job state for reading and nothing else. Without it (`AUTOPILOT_CONDUCTOR_TOKEN` on the
+  autopilot's side) the autopilot cannot give a slot of the daily limit back.
+- The four capabilities publish sample requests (`representative_queries`); the security export carries each host's
+  clock offset (`clock_skew_s`).
+
+### Fixed
+- An install from PyPI missed packages the code imports (`tldextract`, `user-agents`, `requests`, `python-dateutil`,
+  `maxminddb`, `filelock`). `pandas` stays below 3 and `plotly` below 6, the versions the dashboard is tested with.
+
 ### Changed
+- **Practice targets have a daily limit of their own** (`AUTOPILOT_MAX_PRACTICE_PER_DAY`, default 3) and do not use up
+  the one for real findings. The canary is scanned but never sent for repair.
 - **Refused connection attempts have an end date.** `port_knock_events` rows older than `http_retention_days` (default 90, 0 keeps
   everything) are deleted in the same pass as stored requests; before, nothing ever removed them. An attempt without a usable time is
   judged by when it was stored, and so is now a stored request without one (a container's log line). New index `idx_port_knock_ts`, created on the next start.
