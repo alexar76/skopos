@@ -66,7 +66,10 @@ def _reap_finished() -> None:
 def build_app(conductor: Conductor | None = None) -> FastAPI:
     conductor = conductor or Conductor(RemediationConfig.from_env())
     app = FastAPI(title="SKOPOS remediation conductor", version="0.1.0")
-    origins = [o.strip() for o in os.environ.get("SKOPOS_A2A_CORS", "*").split(",") if o.strip()] or ["*"]
+    # CORS: default empty allow-list (require SKOPOS_A2A_CORS to enable cross-origin).
+    # Previous default of ["*"] let any browser origin call the conductor.
+    _cors_env = os.environ.get("SKOPOS_A2A_CORS", "").strip()
+    origins = [o.strip() for o in _cors_env.split(",") if o.strip()] if _cors_env else []
     app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["*"], allow_headers=["*"])
     app.state.conductor = conductor
 

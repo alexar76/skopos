@@ -11,6 +11,7 @@ maxminddb==2.6.2
 user-agents==2.2.0
 tldextract==5.1.2
 filelock==4.3.3
+# CVE-2026-137940: no patched Pillow yet; do not ImageMath untrusted input.
 pillow==13.0.0
 python-dotenv==1.2.4
 httpx==0.27.2

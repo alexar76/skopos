@@ -289,6 +289,21 @@ def test_a2a_peer_token_is_compared_in_constant_time(tmp_path, monkeypatch):
     assert "!= a2a_token" not in src and "!= agent_token" not in src
 
 
+def test_a2a_cors_defaults_to_empty_allow_list(tmp_path, monkeypatch):
+    """A2A is agent-to-agent. Default CORS must not advertise * to browsers."""
+    from fastapi.testclient import TestClient
+
+    monkeypatch.delenv("SKOPOS_A2A_CORS", raising=False)
+    mod = _ingress(tmp_path, monkeypatch, a2a_token="", dry_run="1")
+    src = __import__("inspect").getsource(mod.build_app)
+    assert 'SKOPOS_A2A_CORS", "*"' not in src
+    app = mod.build_app()
+    with TestClient(app) as client:
+        res = client.get("/health", headers={"Origin": "https://evil.example"})
+        assert res.status_code == 200
+        assert res.headers.get("access-control-allow-origin") in (None, "")
+
+
 def test_a2a_tasks_bound_the_number_of_in_flight_jobs(tmp_path, monkeypatch):
     """Each accepted ticket spawns a long-running background job. Nothing counted them, so
     a caller could open jobs faster than they finish — and in dry-run
