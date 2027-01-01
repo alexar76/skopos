@@ -5,6 +5,9 @@ All notable changes to SKOPOS (self-hosted nginx analytics & AI security) are do
 
 ## [Unreleased]
 
+- The four paid capabilities name the members every answer carries (`required` in their output schemas). `security_score`
+  is left out of it: the fleet status has one only when a posture snapshot exists.
+
 ## [0.4.0] — 2026-12-27
 
 ### Security

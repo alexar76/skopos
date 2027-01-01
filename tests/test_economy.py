@@ -208,3 +208,13 @@ def test_the_discovery_documents_state_their_validity(eco_cfg: EconomyConfig):
         assert get("/agent/ping")[1]["Cache-Control"] == "no-store"
     finally:
         server.shutdown()
+
+
+def test_every_answer_has_members_a_buyer_can_rely_on(eco_cfg: EconomyConfig):
+    from skopos.economy.capabilities import CAPABILITIES
+
+    for cap in CAPABILITIES:
+        required = cap.output_schema["required"]
+        assert required and set(required) <= set(cap.output_schema["properties"]), cap.capability_id
+    # Promised only when a posture snapshot exists, so it must not be required.
+    assert "security_score" not in next(c for c in CAPABILITIES if c.capability_id == "skopos.fleet.status@v1").output_schema["required"]

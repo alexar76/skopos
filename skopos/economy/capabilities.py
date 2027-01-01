@@ -43,6 +43,7 @@ CAPABILITIES: tuple[CapabilitySpec, ...] = (
         input_schema={"type": "object", "properties": {}, "additionalProperties": False},
         output_schema={
             "type": "object",
+            "required": ["ok", "servers_monitored", "requests_total"],
             "properties": {
                 "ok": {"type": "boolean"},
                 "servers_monitored": {"type": "integer"},
@@ -74,6 +75,7 @@ CAPABILITIES: tuple[CapabilitySpec, ...] = (
         },
         output_schema={
             "type": "object",
+            "required": ["fleet_score", "grade", "critical_count", "high_count", "alerts", "remarks"],
             "properties": {
                 "fleet_score": {"type": "integer"},
                 "grade": {"type": "string"},
@@ -107,6 +109,7 @@ CAPABILITIES: tuple[CapabilitySpec, ...] = (
         },
         output_schema={
             "type": "object",
+            "required": ["requests", "unique_ips", "top_segment", "error_rate_pct"],
             "properties": {
                 "requests": {"type": "integer"},
                 "unique_ips": {"type": "integer"},
@@ -137,6 +140,7 @@ CAPABILITIES: tuple[CapabilitySpec, ...] = (
         },
         output_schema={
             "type": "object",
+            "required": ["text", "mood", "fleet_score", "grade", "source"],
             "properties": {
                 "text": {"type": "string"},
                 "mood": {"type": "string"},
